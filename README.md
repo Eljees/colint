@@ -27,6 +27,8 @@ To use the private package in a different repository, run `npm pack` here after 
 | `colint list --rule placement --limit 5 --json` | Read a page from the saved report. Use the returned `next` value with `--cursor`.                                                                                                                                                                                               |
 | `colint explain ID`                             | Show the evidence for one finding in the saved report.                                                                                                                                                                                                                          |
 | `colint plan`                                   | Save the current report and a simulation in `.colint/plan.json`.                                                                                                                                                                                                                |
+| `colint plan --apply`                           | Move the files of the saved plan and change their import specifiers. Then check again.                                                                                                                                                                                          |
+| `colint plan --apply --dry-run`                 | Show the moves and the specifier changes. Change no file.                                                                                                                                                                                                                       |
 | `colint report`                                 | Also create a self-contained `.colint/report.html`. Open it locally.                                                                                                                                                                                                            |
 
 Checks return 0 for success, 1 for findings, and 2 for execution errors. The simulation uses the current findings for its exit status. List and explain return 0 on a successful read. Select a report directory with `--out`. Use separate directories to retain multiple runs. Only plan and report update the simulation. Each run writes a new `generation` value in `report.json` and `plan.json`. The plan applies to the report only when the two values are equal. Reports contain project paths and dependency data.
@@ -136,7 +138,36 @@ Parse errors, unused exceptions and unused overrides cannot have exceptions.
 
 ## Interpret the simulation
 
-The planner keeps import relationships fixed and recalculates ownership after each round. It skips known collisions, fixed destinations, changes of workspace or test scope, and files with certain unresolved graph risks. It stops when no move remains, a state repeats or 64 rounds finish. A stable plan can still have errors. Risks include proposals blocked in earlier rounds. The imports table lists sites to review. It does not rewrite specifiers, execute a build, check reflection or prove that a move is safe. Review large shared directories for missing feature boundaries before you move files.
+The planner keeps import relationships fixed and recalculates ownership after each round. It skips known collisions, fixed destinations, changes of workspace or test scope, and files with certain unresolved graph risks. It stops when no move remains, a state repeats or 64 rounds finish. A stable plan can still have errors. Risks include proposals blocked in earlier rounds. The imports table lists sites to review. The plan does not execute a build, check reflection or prove that a move is safe. Review large shared directories for missing feature boundaries before you move files.
+
+## Apply the plan
+
+Run `colint plan`, read the plan, and then run `colint plan --apply`. Use the same `--root`, `--config` and `--out` values for the two commands. Apply stops with exit status 2 and changes no file when one of these conditions is true:
+
+- The `generation` of `plan.json` is not the `generation` of `report.json`.
+- The files or the policy changed after the plan, so a new plan gives different moves or risks.
+- A source file is missing or a destination is occupied.
+
+Apply changes each specifier that a move breaks, in all files of the project. A specifier keeps its form:
+
+- A relative specifier stays relative.
+- A `tsconfig` path alias, a configured alias, a package `exports` specifier and a package `imports` specifier (`#name`) keep their prefix.
+- The extension rule stays the same: no extension, a `.ts` extension, a `.js` extension for a TypeScript file, or a directory with an `index` file.
+
+Apply changes static imports, re-exports, `import type`, `export type`, `import()` and `require()` with a string literal, `vi.mock` and `jest.mock` paths, and `new URL(path, import.meta.url)` paths. Then Git moves each tracked file with `git mv`, so `git status` shows a rename. Apply moves an untracked file or a file outside Git on the disk. It removes the directories that the moves make empty.
+
+Apply does not make a move in these conditions. It lists each move that it does not make, with the reason, as a `Skip` line:
+
+- A risk of the plan names the file. A risk without a file stops all moves.
+- No specifier of the same form reaches the new path. For example, the `imports` map of the package has no entry for the new directory.
+- The new specifier is not a plain string, or it needs escape characters.
+- After the move, the resolver finds a different file first. For example, `./guide` reaches `guide.ts` before the moved `guide.tsx`.
+- A glob pattern of `import.meta.glob` matches the file.
+- The destination stays occupied because a different move does not occur.
+
+A move that apply does not make can stop other moves, so apply does the check again until no move changes. Apply lists a computed specifier, such as a template literal with an expression, as a `Review` line. Examine these sites yourself. Apply does not change configuration files, scripts, documentation or other strings that contain a path.
+
+After the moves, apply checks the project again and writes `report.json` and `apply.json`. A `Changed target` line shows an import that does not reach the moved file. Then the exit status is 1. Output has a budget of about 4 KB. Use `--all` for all lines, or read `apply.json`. Add `--json` for bounded JSON output.
 
 ## Implementation and limits
 
