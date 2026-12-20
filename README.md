@@ -1,0 +1,128 @@
+# Colint
+
+Colint checks module boundaries in JavaScript and TypeScript. Use the Oxlint plugin for feedback on an import. Use the CLI for the full project, including the consumers of each file. Both use the same policy. All findings are errors.
+
+## Start
+
+Use Node.js 24 or later on Linux. Run these commands from this checkout.
+
+```sh
+npm ci
+npm test
+node dist/cli.js check
+node dist/cli.js report --root ../my-project --config ./policy.json --out .colint/my-project
+```
+
+The last command requires a project and a policy file. Omit `--config` to load `colint.config.ts`, then `colint.config.json`, from the project root. If neither exists, Colint uses the defaults. The CLI resolves explicit paths from the working directory. Use a trusted TypeScript configuration. Node executes it.
+
+To use the private package in a different repository, run `npm pack` here after the build. Install the local archive as a development dependency there. Add `.colint/` to the project's Git ignore file. Use the installed binary. The package name is `@local/colint`.
+
+## Run the checks
+
+| Command | Result |
+| --- | --- |
+| `colint check` | Check the full project. Save the complete result in `.colint/report.json`. |
+| `colint check --staged` | Check a temporary copy of the complete Git index. Use installed dependencies and the staged project configuration. |
+| `colint watch` | Parse changed files again. Recheck the graph. Rebuild the session after additions, deletions or configuration changes. |
+| `colint list --rule placement --limit 5 --json` | Read a page from the saved report. Use the returned `next` value with `--cursor`. |
+| `colint explain ID` | Show the evidence for one finding in the saved report. |
+| `colint plan` | Save the current report and a simulation in `.colint/plan.json`. |
+| `colint report` | Also create a self-contained `.colint/report.html`. Open it locally. |
+
+Checks return 0 for success, 1 for findings, and 2 for execution errors. The simulation uses the current findings for its exit status. List and explain return 0 on a successful read. Select a report directory with `--out`. Use separate directories to retain multiple runs. Only plan and report update the simulation. Reports contain project paths and dependency data.
+
+For agents, start with `check --json`. Output defaults to ten findings and a budget of about 8 KB. Use `list --workspace apps/shop`, `--path src/cart` or `--rule` to narrow the results. Filters do not change the check status. IDs include the rule, file, target, proposed path and occurrence number. Line changes alone do not change an ID. Use `explain ID --all` for large records. Reserve `--all` for explicit full output.
+
+Use `colint check --staged` in the pre-commit hook and `colint check --fresh` in CI. Run both at the repository root. Do not pass a list of changed files. A removed import can change ownership in an unchanged file. The staged check requires Git, temporary disk space and installed dependencies. It rejects unresolved merges and source symlinks. A policy outside the repository uses its current disk contents.
+
+## Configure Oxlint
+
+Merge these fields into the root Oxlint configuration after you install the archive.
+
+```json
+{
+  "jsPlugins": [{ "name": "colint", "specifier": "@local/colint/oxlint" }],
+  "rules": { "colint/boundaries": "error" }
+}
+```
+
+Run Oxlint from the project root. To select a file, use `["error", {"config":"policy.json"}]`. The plugin resolves its optional `root` from the Oxlint working directory and `config` from that root. It checks application isolation, layers, public APIs, declared dependencies, directory visibility and unresolved imports. It caches project metadata for up to five seconds per process. Use the CLI to enforce every rule. An Oxlint suppression cannot suppress a CLI finding.
+
+## Set a policy
+
+Use the [JSON schema](schema.json) or import `defineConfig` from `@local/colint` in a TypeScript file. This example uses project-specific names.
+
+```json
+{
+  "workspaces": {
+    "products": ["apps/*"],
+    "modules": ["packages/*"],
+    "tools": [".", "tools/*"]
+  },
+  "applications": ["products"],
+  "boundaries": { "products": ["modules"], "modules": ["modules"] },
+  "layers": {
+    "view": ["apps/*/src/ui/**"],
+    "domain": ["apps/*/src/domain/**"]
+  },
+  "layerImports": { "domain": [], "view": ["domain"] },
+  "entrypoints": ["**/src/main.ts", "**/src/routes/**", "**/*.config.ts"],
+  "generated": ["**/routeTree.gen.ts"],
+  "colocation": {
+    "sharedDirectories": ["shared"],
+    "ancestorImports": "shared-only",
+    "descendantImports": "allow"
+  },
+  "overrides": [
+    { "files": ["apps/shop/**"], "aliases": { "@": "apps/shop/src" } }
+  ]
+}
+```
+
+Paths use forward slashes and root-relative picomatch patterns. Each package manifest starts a workspace. The nearest manifest owns a file. Without a custom map, `apps/*` has the role `applications` and `packages/*` has the role `libraries`. The default terminal role is `applications`. Set `applications` when you rename it. Role and layer names are independent. Overlapping roles or overlapping layers are configuration errors.
+
+- **application-isolation** blocks all other workspaces from importing an application, including libraries, scripts and tests. A public export does not override this rule.
+- **layer** checks the allowed destination roles in `boundaries` for cross-workspace imports. It also checks `layerImports` between distinct file layers. Unclassified endpoints and omitted source policies have no allowlist constraint.
+- **public-api** requires a package export across workspaces. A relative path or an alias into another workspace fails this check. A self-reference still has to pass local visibility. **broad-export** reports the unrestricted `./*` key.
+- **dependency** requires a declaration of each imported workspace. Production can use dependencies, peer dependencies or optional dependencies. Tests and development files can also use development dependencies.
+- **directory-visibility** permits files in the same directory and any descendant. For example, `orders/index.ts` can compose `orders/pay/card.ts`. That card can use `orders/shared/money.ts` and `orders/pay/fields.ts`. It cannot use `orders/refunds/form.ts`, `orders/index.ts` or `orders/refunds/shared/tax.ts`. A shared branch serves its parent's subtree. The same rules apply inside that branch. Set `ancestorImports` to `allow` to permit ordinary ancestor files.
+- **placement** proposes a location beside consumers in one directory or in the shared directory of their nearest common ancestor. **unnecessary-sharing** narrows a shared scope when one branch uses the file. Parent composition alone does not force a child file to move.
+- **orphan** reports a production file with no direct production consumer. This is a review signal for entry points and unused files. A disconnected cycle can have consumers. Pin framework entry points in `entrypoints`. Exact manifest exports, main files, binaries and declaration files have fixed locations.
+- **cycle** and **workspace-cycle** show paths that close a cycle, including type edges. Workspace checks also include manifest dependencies. The report gives witnesses and does not enumerate every possible cycle.
+- **re-export** follows explicit named forwards inside a workspace and checks the original consumer. Namespace access, star expansion and arbitrary wrappers have no symbol tracing. Direct imports are still checked.
+- **parse** reports syntax errors. **unresolved** reports unknown local targets and computed imports that cannot be reduced to strings. Unknown bare package names are external unless recognized as aliases. Use `external` only for trusted specifiers that need no checks.
+
+The default test patterns include test and spec suffixes and test, tests, __tests__ and e2e directories. Tests do not control production placement. Test helpers can use test consumers. The default development paths include scripts directories and configuration files. The `tests` and `development` lists replace their defaults. Use `generated` to skip analysis of generated sources. Use `ignore` to remove paths from discovery. Overrides apply in order. Lists of entry points, generated paths, tests and development files accumulate. Rule and alias keys merge.
+
+Set a rule to `"off"` or `"error"` under `rules`. Prefer a narrow exception with a reason. Match the source and resolved target, or the import specifier for direct imports. For a file-only finding, use the file as both paths.
+
+```json
+{
+  "exceptions": [
+    {
+      "rule": "directory-visibility",
+      "from": "apps/shop/src/pay/card.ts",
+      "to": "apps/shop/src/registry.ts",
+      "reason": "The framework loads one registry at this path."
+    }
+  ]
+}
+```
+
+An exception covers one rule. **unused-exception** fails the check when an exception has no match. Parse errors and unused exceptions cannot have exceptions.
+
+## Interpret the simulation
+
+The planner keeps import relationships fixed and recalculates ownership after each round. It skips known collisions, fixed destinations, changes of workspace or test scope, and files with certain unresolved graph risks. It stops when no move remains, a state repeats or 64 rounds finish. A stable plan can still have errors. Risks include proposals blocked in earlier rounds. The imports table lists sites to review. It does not rewrite specifiers, execute a build, check reflection or prove that a move is safe. Review large shared directories for missing feature boundaries before you move files.
+
+## Implementation and limits
+
+Oxc parses JS, JSX, TS and TSX, including module variants. The resolver uses TypeScript paths, configured aliases, extension substitution and workspace package exports. The checker reads static imports, exports, type queries, literal dynamic imports, simple string concatenation, `require` and `require.resolve`. It does not execute bundler plugins. A shadowed `require` can produce a finding. Use source exports or map build-only entry points explicitly. Package conditions can differ from a custom runtime.
+
+The CLI scans tracked and nonignored files in a Git root. Outside Git it walks the directory. It skips dependency, cache and common output directories. The parse cache uses file identity, size and timestamps. Use `--fresh` to bypass it. The Node API exports `check(root, config)`, `plan(root, config)` and `Session`. Use `session.update(paths)` for edits to existing source files. Create a new session for inventory, manifest or resolver changes.
+
+Run `npm run bench -- ../my-project ./policy.json` after the build. This measures fresh and cached CLI runs, same-content incremental checks and visitor replay. It also generates a temporary 12,000-file project. Visitor replay excludes the editor, IPC and Oxlint parsing. Measure the actual Oxlint command separately.
+
+## Design references
+
+[Shopify's Packwerk retrospective](https://shopify.engineering/a-packwerk-retrospective) describes declared dependencies and the cost of unresolved exceptions. [Nx](https://nx.dev/docs/features/enforce-module-boundaries) uses project tags for allowed dependencies. [Bazel](https://bazel.build/concepts/visibility) supports visibility by package and subtree. [JS Boundaries](https://www.jsboundaries.dev/docs/overview/) classifies files and relationships. Colint uses its own ownership analysis because the destination depends on all consumers and can change after a move. [Oxlint JavaScript plugins](https://oxc.rs/docs/guide/usage/linter/js-plugins.html) supply the per-import integration.
