@@ -2,7 +2,12 @@ import { relative, resolve } from "node:path";
 import { statSync } from "node:fs";
 import { Project, group } from "./project.ts";
 import { loadConfig, matches } from "./config.ts";
-import { literal, callArgument } from "./source.ts";
+import {
+  literal,
+  callArgument,
+  resolutionMode,
+  importTypeMode,
+} from "./source.ts";
 import { Diagnostics } from "./analysis.ts";
 
 let active:
@@ -25,7 +30,11 @@ function create(context: any): Record<string, (node: any) => void> {
   const { root = ".", config } = context.options[0] ?? {};
   const dir = resolve(context.cwd, root);
   // A mistyped root would put every file outside it and silently skip all checks.
-  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+  let directory = false;
+  try {
+    directory = !!statSync(dir, { throwIfNoEntry: false })?.isDirectory();
+  } catch {}
+  if (!directory)
     return policyError(context, "Root " + dir + " is not a directory.");
   const file = relative(dir, context.filename);
   if (file.startsWith("../")) return {};
@@ -83,7 +92,7 @@ function create(context: any): Record<string, (node: any) => void> {
     ImportDeclaration: (n: any) =>
       visit(
         n.source,
-        commonjs,
+        resolutionMode(n.attributes) ?? commonjs,
         n.importKind === "type" ||
           (n.specifiers?.length > 0 &&
             n.specifiers.every((s: any) => s.importKind === "type")),
@@ -91,17 +100,22 @@ function create(context: any): Record<string, (node: any) => void> {
     ExportNamedDeclaration: (n: any) =>
       visit(
         n.source,
-        commonjs,
+        resolutionMode(n.attributes) ?? commonjs,
         n.exportKind === "type" ||
           (n.specifiers?.length > 0 &&
             n.specifiers.every((s: any) => s.exportKind === "type")),
       ),
     ExportAllDeclaration: (n: any) =>
-      visit(n.source, commonjs, n.exportKind === "type"),
+      visit(
+        n.source,
+        resolutionMode(n.attributes) ?? commonjs,
+        n.exportKind === "type",
+      ),
     ImportExpression: (n: any) => visit(n.source),
     TSExternalModuleReference: (n: any) =>
       visit(n.expression, true, n.parent?.importKind === "type"),
-    TSImportType: (n: any) => visit(n.source ?? n.argument, commonjs, true),
+    TSImportType: (n: any) =>
+      visit(n.source ?? n.argument, importTypeMode(n) ?? commonjs, true),
     CallExpression: (n: any) => visit(callArgument(n), true),
   };
 }

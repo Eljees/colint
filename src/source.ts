@@ -39,6 +39,20 @@ export function callArgument(n: any) {
   )
     return n.arguments[0];
 }
+const key = (n: any) => n?.name ?? n?.value;
+/** TypeScript lets a type import choose its resolution mode; `undefined` keeps the file default. */
+export function resolutionMode(attributes?: any[]) {
+  const mode = attributes?.find((a) => key(a.key) === "resolution-mode")?.value
+    ?.value;
+  if (mode === "require") return true;
+  if (mode === "import") return false;
+}
+export function importTypeMode(n: any) {
+  const options = n.options?.properties?.find((p: any) => key(p.key) === "with")
+    ?.value?.properties;
+  return resolutionMode(options);
+}
+const exportedName = (n: any) => key(n) ?? "*";
 export function parse(file: string, source: string): Parsed {
   const p = parseSync(file, source);
   const requests: Request[] = [];
@@ -90,20 +104,60 @@ export function parse(file: string, source: string): Parsed {
       (r.forward ??= Object.create(null))[e.exportName.name ?? "*"] = original;
       if (!r.names?.includes(original)) (r.names ??= []).push(original);
     }
-  // Empty import and export lists have no module record entries.
-  for (const n of p.program.body as any[]) {
-    if (n.type === "ImportDeclaration" && n.importKind === "type")
-      offsets.get(n.source.start)!.typeOnly = true;
-    if (
-      n.type === "ExportNamedDeclaration" &&
-      n.source &&
-      !offsets.has(n.source.start)
-    ) {
+  const set = (r: Request, mode?: boolean) => {
+    if (mode ?? commonjs) r.require = true;
+    else delete r.require;
+  };
+  // Oxc module records omit empty import and export lists and every
+  // declaration inside an ambient module, so those come from the syntax tree.
+  function statements(body: any[], ambient: boolean) {
+    for (const n of body) {
+      if (n.type === "TSModuleDeclaration" && n.body?.body)
+        statements(n.body.body, true);
+      if (
+        n.type !== "ImportDeclaration" &&
+        n.type !== "ExportNamedDeclaration" &&
+        n.type !== "ExportAllDeclaration"
+      )
+        continue;
+      if (!n.source) continue;
+      const known = offsets.has(n.source.start);
       const r = add(n.source.start, literal(n.source));
-      if (n.exportKind === "type") r.typeOnly = true;
-      if (commonjs) r.require = true;
+      set(r, resolutionMode(n.attributes));
+      if (n.importKind === "type" || n.exportKind === "type") r.typeOnly = true;
+      if (known || !ambient) continue;
+      const specifiers: any[] = n.specifiers ?? [];
+      if (
+        specifiers.length &&
+        specifiers.every(
+          (x) => x.importKind === "type" || x.exportKind === "type",
+        )
+      )
+        r.typeOnly = true;
+      if (n.type === "ImportDeclaration") {
+        r.names = specifiers.map((x) =>
+          x.type === "ImportDefaultSpecifier"
+            ? "default"
+            : x.type === "ImportNamespaceSpecifier"
+              ? "*"
+              : exportedName(x.imported),
+        );
+        continue;
+      }
+      const pairs: [string, string][] =
+        n.type === "ExportAllDeclaration"
+          ? [[exportedName(n.exported), "*"]]
+          : specifiers.map((x) => [
+              exportedName(x.exported),
+              exportedName(x.local),
+            ]);
+      for (const [exported, original] of pairs) {
+        (r.forward ??= Object.create(null))[exported] = original;
+        if (!r.names?.includes(original)) (r.names ??= []).push(original);
+      }
     }
   }
+  statements(p.program.body as any[], false);
   if (
     p.module.dynamicImports.length ||
     /\brequire\b|\bimport\s*(?:\(|\/)/.test(source)
@@ -125,7 +179,7 @@ export function parse(file: string, source: string): Parsed {
         const r = add(n.source.start, literal(n.source));
         r.typeOnly = true;
         // A type query follows the resolution mode of the file that contains it.
-        if (commonjs) r.require = true;
+        set(r, importTypeMode(n));
       }
       if (n.type === "TSExternalModuleReference")
         add(n.expression.start, literal(n.expression)).require = true;

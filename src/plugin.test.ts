@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { project } from "./fixture.ts";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, chmodSync } from "node:fs";
 import { resolve } from "node:path";
 import { check } from "./index.ts";
 test("Oxlint reports type, re-export, dynamic and CommonJS violations on the import line", (t) => {
@@ -127,5 +128,59 @@ test("Oxlint reports a root that is not a directory", (t) => {
   });
   const r = oxlint(root);
   assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.rows[0]?.message, /\[policy\] Root .* is not a directory/);
+});
+test("an explicit resolution mode selects the package condition", (t) => {
+  const root = project(t, {
+    "package.json": '{"name":"root","dependencies":{"kit":"*"}}',
+    "colint.config.json": '{"entrypoints":["src/a.mts"]}',
+    "src/a.mts": `import type {T} from "kit" with {"resolution-mode":"require"}
+type U = import("kit", {with:{"resolution-mode":"require"}}).T`,
+    "packages/kit/package.json":
+      '{"name":"kit","exports":{".":{"require":"./run.cjs"}}}',
+    "packages/kit/run.cjs": "",
+    ".oxlintrc.json": rc,
+  });
+  assert.deepEqual(oxlint(root).rows, []);
+  assert.deepEqual(check(root).findings, []);
+});
+test("the CLI and Oxlint both check imports inside ambient modules", (t) => {
+  const root = project(t, {
+    "colint.config.json":
+      '{"entrypoints":["src/b/globals.d.ts"],"aliases":{"contracts":"src/a/private.ts"}}',
+    "src/a/private.ts": "export type P = string",
+    "src/b/globals.d.ts": `declare module "virtual:contracts" {
+  import type {P} from "contracts"
+  export const value: P
+}`,
+    ".oxlintrc.json": rc,
+  });
+  assert.deepEqual(
+    oxlint(root).rows.map((d: any) => d.message.split("]")[0]),
+    ["[directory-visibility"],
+  );
+  assert.deepEqual(
+    check(root)
+      .findings.filter((f) => f.file === "src/b/globals.d.ts")
+      .map((f) => [f.rule, f.file, f.line]),
+    [["directory-visibility", "src/b/globals.d.ts", 2]],
+  );
+});
+test("Oxlint reports a root that it cannot read", (t) => {
+  const root = project(t, {
+    "src/a.ts": "",
+    ".oxlintrc.json": JSON.stringify({
+      jsPlugins: [{ name: "colint", specifier: resolve("dist/plugin.js") }],
+      rules: { "colint/boundaries": ["error", { root: "locked/inner" }] },
+    }),
+  });
+  mkdirSync(root + "/locked");
+  chmodSync(root + "/locked", 0);
+  let r;
+  try {
+    r = oxlint(root);
+  } finally {
+    chmodSync(root + "/locked", 0o700);
+  }
   assert.match(r.rows[0]?.message, /\[policy\] Root .* is not a directory/);
 });
