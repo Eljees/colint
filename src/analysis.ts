@@ -1,9 +1,9 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cycles } from "./cycles.ts";
 import { createHash } from "node:crypto";
 import { matches, ruleFor, type Rule } from "./config.ts";
 import { type Edge, Project, group } from "./project.ts";
-import { visible, home } from "./visibility.ts";
+import { visible, home, inside } from "./visibility.ts";
 export type Finding = {
   rule: Rule;
   file: string;
@@ -212,9 +212,13 @@ export function analyze(
         "Replace the unrestricted wildcard with named or scoped exports.",
     });
   for (const issue of issues) d.add(issue);
+  const outgoing = new Map<string, Set<string>>();
   for (const e of edges) {
     d.edge(e);
     if (!e.to) continue;
+    let targets = outgoing.get(e.from);
+    if (!targets) outgoing.set(e.from, (targets = new Set()));
+    targets.add(e.to);
     if (p.dev(e.from) && !p.dev(e.to)) continue;
     used.add(e.to);
     if (p.owner(e.from) !== p.owner(e.to)) continue;
@@ -239,8 +243,11 @@ export function analyze(
         ),
       ),
     ];
+    const naming = {
+      used: (dir: string) => routeFolder(p, dir, consumers, outgoing, names),
+    };
     const layout = {
-      places: (dir: string) => p.places(file, dir, names),
+      places: (dir: string) => p.places(file, dir, names, naming),
       shared: (dir: string) => p.shared(dir, names),
     };
     const move = home(file, consumers, layout, (c, target) =>
@@ -306,6 +313,37 @@ export function analyze(
       a.line - b.line ||
       a.id.localeCompare(b.id),
   );
+}
+
+// A module joins the folder that its consumer routes already import the most,
+// so the modules of one route stay in one place.
+function routeFolder(
+  p: Project,
+  dir: string,
+  consumers: string[],
+  outgoing: Map<string, Set<string>>,
+  names: string[],
+) {
+  const tree = p.tree(dir);
+  if (!tree || dir === ".") return;
+  const counts = new Map<string, number>();
+  for (const c of consumers) {
+    if (dirname(c) !== dir || !p.route(c)) continue;
+    for (const t of outgoing.get(c) ?? []) {
+      if (!inside(t, dir)) continue;
+      const parts = t.slice(dir.length + 1).split("/");
+      if (
+        parts.length > 1 &&
+        parts[0].startsWith(tree.prefix) &&
+        !p.shared(join(dir, parts[0]), names)
+      )
+        counts.set(parts[0], (counts.get(parts[0]) ?? 0) + 1);
+    }
+  }
+  const best = [...counts].sort(
+    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+  )[0];
+  return best?.[0].slice(tree.prefix.length);
 }
 
 function forwarded(d: Diagnostics, edges: Edge[]) {

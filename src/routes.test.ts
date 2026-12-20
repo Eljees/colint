@@ -45,8 +45,8 @@ test("placement proposes a prefixed folder and never a route path", (t) => {
       "app/src/billing/forms/limit.tsx",
       "app/src/routes/_authed/-forms/limit.tsx",
     ],
-    ["app/src/format.ts", "app/src/routes/_authed/-src/format.ts"],
-    ["app/src/shared/total.ts", "app/src/routes/_authed/-total/total.ts"],
+    ["app/src/format.ts", "app/src/routes/_authed/-billing/format.ts"],
+    ["app/src/shared/total.ts", "app/src/routes/_authed/-billing/total.ts"],
     ["app/src/shell/top-bar.tsx", "app/src/routes/-shell/top-bar.tsx"],
   ]);
 });
