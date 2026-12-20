@@ -143,3 +143,30 @@ test("with denied descendant imports a route sees the prefixed folders of its di
     ],
   ]);
 });
+
+test("a module keeps its feature folder when the modules it imports follow it", (t) => {
+  const root = project(t, {
+    "app/src/routes/_authed/singles.tsx":
+      'import "./-lists/rows.tsx";import "../../agent/card.tsx"',
+    "app/src/routes/_authed/connect.tsx": 'import "../../agent/card.tsx"',
+    "app/src/routes/_authed/-lists/rows.tsx": "",
+    "app/src/agent/card.tsx": 'import "./guide.ts";import "./copy.ts"',
+    "app/src/agent/guide.ts": "",
+    "app/src/agent/copy.ts": "",
+  });
+  const r = plan(root, policy);
+  assert.deepEqual(r.moves, [
+    {
+      from: "app/src/agent/card.tsx",
+      to: "app/src/routes/_authed/-agent/card.tsx",
+    },
+    {
+      from: "app/src/agent/copy.ts",
+      to: "app/src/routes/_authed/-agent/copy.ts",
+    },
+    {
+      from: "app/src/agent/guide.ts",
+      to: "app/src/routes/_authed/-agent/guide.ts",
+    },
+  ]);
+});

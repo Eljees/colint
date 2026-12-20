@@ -228,6 +228,25 @@ export function analyze(
     if (!list) inbound.set(e.to, (list = new Set()));
     list.add(e.from);
   }
+  // The planner moves one level of consumers per round, so a module whose
+  // consumers all move into one folder follows them in a later round and the
+  // folder does not stay with one module.
+  const followed = new Map<string, string>();
+  const follow = (file: string, seen = new Set<string>()): string => {
+    const known = moved.get(file) ?? followed.get(file);
+    if (known) return known;
+    const consumers = [...(inbound.get(file) ?? [])];
+    if (p.fixed(file) || !consumers.length || seen.has(file)) return file;
+    seen.add(file);
+    const dirs = new Set(consumers.map((c) => dirname(follow(c, seen))));
+    const [dir] = dirs;
+    const to =
+      dirs.size === 1 && dir !== dirname(file) && p.tree(dir)
+        ? join(dir, basename(file))
+        : file;
+    followed.set(file, to);
+    return to;
+  };
   const proposals: {
     file: string;
     consumers: string[];
@@ -277,7 +296,7 @@ export function analyze(
   for (const x of proposals) moved.set(x.file, x.move.destination);
   const modules = new Map<string, number>();
   for (const file of files)
-    for (let d = dirname(moved.get(file) ?? file); d !== "."; d = dirname(d))
+    for (let d = dirname(follow(file)); d !== "."; d = dirname(d))
       modules.set(d, (modules.get(d) ?? 0) + 1);
   // A new folder for one module tells little, so that module joins the
   // folder of its consumer route when one is visible to all consumers.

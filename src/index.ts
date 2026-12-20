@@ -228,10 +228,13 @@ export class Session {
     }
     if (!stable)
       risks.add("Simulation did not converge. Review the last proposed tree.");
+    const alone = new Map<string, number>();
+    for (const to of positions.values())
+      alone.set(dirname(to), (alone.get(dirname(to)) ?? 0) + 1);
     const moves = [...positions]
       .filter(([from, to]) => from !== to)
       .map(([from, to]) => {
-        const note = notes.get(from);
+        const note = alone.get(dirname(to)) === 1 ? notes.get(from) : undefined;
         return note ? { from, to, note } : { from, to };
       });
     const updates = [];
