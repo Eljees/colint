@@ -5,7 +5,7 @@ export function html(plan: Plan, title: string) {
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Colint · Architecture</title>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#122b39;background:#f5f7f6;font:15px/1.5 system-ui,sans-serif}main{max-width:1220px;margin:auto;padding:28px 4vw}header{display:flex;justify-content:space-between;align-items:center;gap:1em;flex-wrap:wrap}b{color:#006d5d}h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.04em;margin:12px 0 0}p,small{color:#46606e}p{margin:6px 0 16px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}article,details{border:1px solid #d8e1e1;border-radius:10px;background:white;padding:15px}strong{display:block;font-size:25px;font-variant-numeric:tabular-nums}summary{cursor:pointer;font-weight:600}nav{display:flex;flex-wrap:wrap;gap:6px;margin:20px 0 10px}button,input,select{border:1px solid #bdcdd3;border-radius:6px;background:#fff;padding:8px 11px;font:inherit;color:inherit;max-width:100%}button{cursor:pointer}button.on{background:#134651;color:white}button:hover{border-color:#008775}button:disabled{opacity:.5}input{flex:1;min-width:160px}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px;background:white;overflow-wrap:anywhere}td,th{padding:10px;border-bottom:1px solid #dce4e7;vertical-align:top}th{background:#e4ecee}td:first-child{font-family:ui-monospace,monospace}tr:hover{background:#f1f6f5}footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:10px 0}i{height:5px;display:block;background:#137c73;border-radius:2px}#chart td:first-child{width:38%}#chart td:nth-child(2) i{background:#99aeb6}#chart td{padding:6px 12px}small{overflow-wrap:anywhere}#wrap{overflow:auto}#rows{min-width:640px}
+*{box-sizing:border-box}body{margin:0;color:#122b39;background:#f5f7f6;font:15px/1.5 system-ui,sans-serif}main{max-width:1220px;margin:auto;padding:28px 4vw}header{display:flex;justify-content:space-between;align-items:center;gap:1em;flex-wrap:wrap}b{color:#006d5d}h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.04em;margin:12px 0 0}p,small{color:#46606e}p{margin:6px 0 16px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}article,details{border:1px solid #d8e1e1;border-radius:10px;background:white;padding:15px}strong{display:block;font-size:25px;font-variant-numeric:tabular-nums}summary{cursor:pointer;font-weight:600}nav{display:flex;flex-wrap:wrap;gap:6px;margin:20px 0 10px}button,input,select{border:1px solid #bdcdd3;border-radius:6px;background:#fff;padding:8px 11px;font:inherit;color:inherit;max-width:100%}button{cursor:pointer}button.on{background:#134651;color:white}button:hover{border-color:#008775}button:disabled{opacity:.5}input{flex:1;min-width:160px}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px;background:white;overflow-wrap:anywhere}td,th{padding:10px;border-bottom:1px solid #dce4e7;vertical-align:top}th{background:#e4ecee}td:first-child{font-family:ui-monospace,monospace}tr:hover{background:#f1f6f5}footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:10px 0}i{height:5px;display:block;background:#137c73;border-radius:2px}#chart td:first-child{width:38%}#chart td:nth-child(2) i{background:#99aeb6}#chart td{padding:6px 12px}small{overflow-wrap:anywhere}#wrap{overflow:auto}#rows{min-width:640px}caption{text-align:left;padding:6px 0;color:#46606e}#empty{background:white;border:1px solid #d8e1e1;border-radius:10px;padding:12px 15px}#empty button{margin-left:8px}@media(max-width:700px){#rows{min-width:0}#rows tr:first-of-type{display:none}#rows tr{display:block;border-bottom:1px solid #dce4e7}#rows td{display:block;border:0;padding:4px 10px}#rows td::before{content:attr(data-label);display:block;font-weight:600;font-family:system-ui,sans-serif;color:#46606e}}
 </style>
 <main><header><b>COLINT / ARCHITECTURE</b><small id="title"></small></header>
 <h1>Module boundaries and ownership</h1><p id="stats"></p>
@@ -14,12 +14,13 @@ export function html(plan: Plan, title: string) {
 <p id="caveat"></p>
 <nav id="views"></nav><nav><input id="q" placeholder="Find a file, rule or ID" aria-label="Search"><select id="rule" aria-label="Rule"></select><select id="ws" aria-label="Workspace"></select></nav>
 <footer><button id="prev">Previous</button><small id="page"></small><button id="next">Next</button></footer>
+<p id="empty" hidden><span></span><button id="clear">Clear search</button></p>
 <div id="wrap"><table id="rows"></table></div></main>
 <script type="application/json" id="data">${payload}</script>
 <script>
 const el=id=>document.getElementById(id),d=JSON.parse(el('data').textContent),a=d.before,b=d.after;
 function add(parent,tag,s){let node=document.createElement(tag);node.textContent=s;parent.append(node);return node}
-function row(table,values,head=false){let tr=add(table,'tr','');return values.map(v=>add(tr,head?'th':'td',v))}
+function row(table,values,head=false,labels=[]){let tr=add(table,'tr','');return values.map((v,i)=>{let cell=add(tr,head?'th':'td',v);if(labels[i])cell.dataset.label=labels[i];return cell})}
 el('title').textContent=d.title
 el('stats').textContent=a.files+' files · '+a.workspaces+' workspaces · '+a.requests+' import sites · '+a.unresolved+' unresolved targets'
 for(const [label,n] of [['Current errors',a.findings.length],['Simulated errors',b.findings.length],['Proposed moves',d.moves.length],['Imports to review',d.updates.length],['Planning risks',d.risks.length]])add(add(el('cards'),'article',label),'strong',n.toLocaleString())
@@ -49,16 +50,19 @@ function update(reset=true){
  const filter=columns===titles
  el('ws').hidden=el('rule').hidden=!filter
  const results=items.filter(x=>(!filter||(!el('rule').value||x.rule===el('rule').value)&&(!el('ws').value||x.workspace===el('ws').value))&&(!query||format(x).join(' ').toLowerCase().includes(query)))
- const table=el('rows');table.replaceChildren();row(table,columns,true)
- for(const x of results.slice(offset,offset+40))row(table,format(x))
+ const table=el('rows');table.replaceChildren();add(table,'caption',view+' · '+results.length+' of '+items.length);row(table,columns,true)
+ for(const x of results.slice(offset,offset+40))row(table,format(x),false,columns)
+ el('empty').hidden=!!results.length||!items.length
+ el('empty').firstChild.textContent='No '+view.toLowerCase()+' rows match the search or filters. This view has '+items.length+' rows.'
  el('page').textContent=(results.length?offset+1:0)+'–'+Math.min(results.length,offset+40)+' of '+results.length
  el('prev').disabled=!offset;el('next').disabled=offset+40>=results.length
- for(const button of el('views').children)button.className=button.textContent===view?'on':''
+ for(const button of el('views').children){button.className=button.textContent===view?'on':'';button.setAttribute('aria-pressed',button.textContent===view)}
 }
 for(const name in views)add(el('views'),'button',name).onclick=()=>{view=name;update()}
 for(const id of ['q','ws','rule'])el(id).oninput=()=>update()
 el('prev').onclick=()=>{offset-=40;update(false)}
 el('next').onclick=()=>{offset+=40;update(false)}
+el('clear').onclick=()=>{el('q').value=el('rule').value=el('ws').value='';update()}
 update()
 </script></html>`;
 }

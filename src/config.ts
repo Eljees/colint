@@ -2,7 +2,8 @@ import { z } from "zod";
 import pm from "picomatch";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
 export const rules = [
   "application-isolation",
@@ -71,14 +72,60 @@ export function configPath(root: string, filename?: string) {
         .map((f) => resolve(root, f))
         .find((f) => existsSync(f));
 }
-export function loadConfig(root: string, filename?: string): Config {
+// A child process gives each load a fresh module graph. Node cannot evict ESM
+// modules, so an in-process import keeps stale policies and their helpers.
+const loader = `
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+const files = new Set([fileURLToPath(process.argv[1])]);
+registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    if (result.url.startsWith("file:") && !result.url.includes("/node_modules/"))
+      files.add(fileURLToPath(result.url));
+    return result;
+  },
+});
+const mod = await import(process.argv[1]);
+process.stdout.write(JSON.stringify({ config: mod.default ?? mod, files: [...files] }));
+`;
+export type Policy = { config: Config; path?: string; files: string[] };
+export function loadPolicy(root: string, filename?: string): Policy {
   const path = configPath(root, filename);
-  if (!path) return {};
-  if (path.endsWith(".json")) return JSON.parse(readFileSync(path, "utf8"));
-  const req = createRequire(import.meta.url);
-  delete req.cache[req.resolve(path)];
-  const mod = req(path);
-  return mod.default ?? mod;
+  if (!path) return { config: {}, files: [] };
+  if (path.endsWith(".json"))
+    return {
+      config: JSON.parse(readFileSync(path, "utf8")),
+      path,
+      files: [path],
+    };
+  let output: string;
+  try {
+    output = execFileSync(
+      process.execPath,
+      ["--input-type=module", "-e", loader, pathToFileURL(path).href],
+      {
+        cwd: resolve(root),
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } catch (err: any) {
+    throw Error(
+      "Cannot load policy " +
+        path +
+        ". " +
+        String(err.stderr || err.message)
+          .trim()
+          .slice(-2000),
+    );
+  }
+  const { config, files } = JSON.parse(output);
+  return { config, path, files };
+}
+export function loadConfig(root: string, filename?: string): Config {
+  return loadPolicy(root, filename).config;
 }
 const matchers = new Map<string, (v: string) => boolean>();
 export function matches(file: string, patterns?: string[]) {
@@ -122,9 +169,16 @@ export function validate(input: Config) {
   }
   return cfg;
 }
+export const defaultTests = [
+  "**/*.{test,spec}.*",
+  "**/{test,tests,__tests__,e2e}/**",
+];
+export const defaultDevelopment = ["**/scripts/**", "**/*.config.*"];
 export function settingsFor(file: string, cfg: Config) {
   const settings = {
     ...cfg,
+    tests: cfg.tests ?? defaultTests,
+    development: cfg.development ?? defaultDevelopment,
     rules: { ...cfg.rules },
     aliases: { ...cfg.aliases },
     colocation: { sharedDirectories: ["shared"], ...cfg.colocation },

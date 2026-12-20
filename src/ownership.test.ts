@@ -103,3 +103,68 @@ test("a scoped shared directory can serve two branches without exposing private 
     [["directory-visibility", "admin/users.ts"]],
   );
 });
+test("development files are not production consumers", (t) => {
+  const root = project(t, {
+    "scripts/build.ts": 'import "../src/helper.ts"',
+    "src/helper.ts": "",
+  });
+  assert.deepEqual(
+    check(root)
+      .findings.filter((f) => f.rule === "orphan")
+      .map((f) => f.file),
+    ["src/helper.ts"],
+  );
+});
+test("placement uses the colocation policy of the consumers", (t) => {
+  const root = project(t, {
+    "src/a/page.ts": 'import "../common/util.ts"',
+    "src/b/page.ts": 'import "../common/util.ts"',
+    "src/common/util.ts": "",
+  });
+  const r = check(root, {
+    entrypoints: ["src/*/page.ts"],
+    overrides: [
+      {
+        files: ["src/{a,b}/**"],
+        colocation: { sharedDirectories: ["common"] },
+      },
+    ],
+  });
+  assert.deepEqual(r.findings, []);
+});
+test("an ignored file at the destination blocks the move", async (t) => {
+  const { plan } = await import("./index.ts");
+  const root = project(t, {
+    "checkout/app.ts": 'import "./shared/money.ts"',
+    "checkout/shared/money.ts": "",
+    "checkout/money.ts": "",
+  });
+  const result = plan(root, {
+    entrypoints: ["checkout/app.ts"],
+    ignore: ["checkout/money.ts"],
+  });
+  assert.deepEqual(result.moves, []);
+  assert.match(
+    result.risks.join(" "),
+    /Occupied destination checkout\/money.ts/,
+  );
+});
+test("session updates accept source files named config.ts and reject other paths", async (t) => {
+  const { Session } = await import("./index.ts");
+  const { writeFileSync } = await import("node:fs");
+  const root = project(t, {
+    "src/main.ts": 'import "./config.ts"',
+    "src/config.ts": "",
+    "colint.config.json": '{"entrypoints":["src/main.ts"]}',
+  });
+  const s = new Session(root);
+  assert.equal(s.check().findings.length, 0);
+  writeFileSync(root + "/src/config.ts", "const = 1");
+  const r = s.update(["src/config.ts", "src/config.ts"]);
+  assert.deepEqual(
+    r.findings.map((f) => f.rule),
+    ["parse"],
+  );
+  assert.throws(() => s.update(["colint.config.json"]));
+  assert.throws(() => s.update(["src/new.ts"]));
+});

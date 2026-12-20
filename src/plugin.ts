@@ -4,7 +4,15 @@ import { loadConfig, matches } from "./config.ts";
 import { literal, callArgument } from "./source.ts";
 import { Diagnostics } from "./analysis.ts";
 
-let active: { key: string; p: Project; time: number } | undefined;
+let active:
+  | {
+      key: string;
+      p?: Project;
+      error?: string;
+      time: number;
+      reported?: string;
+    }
+  | undefined;
 function create(context: any) {
   const { root = ".", config } = context.options[0] ?? {};
   const dir = resolve(context.cwd, root);
@@ -12,17 +20,30 @@ function create(context: any) {
   if (file.startsWith("../")) return {};
   const key = JSON.stringify([dir, config]);
   if (!active || active.key !== key || Date.now() - active.time > 5000) {
-    active = {
-      key,
-      p: new Project(
+    active = { key, time: Date.now() };
+    try {
+      active.p = new Project(
         dir,
         loadConfig(dir, config ? resolve(dir, config) : undefined),
         true,
-      ),
-      time: Date.now(),
+      );
+    } catch (err) {
+      active.error = String((err as Error)?.message ?? err).slice(0, 2000);
+    }
+  }
+  const state = active;
+  if (!state.p) {
+    if (state.reported) return {};
+    // Oxlint runs the rule for each file; one diagnostic is enough to show a broken policy.
+    return {
+      Program: (node: any) => {
+        if (state.reported) return;
+        state.reported = context.filename;
+        context.report({ node, message: "[policy] " + state.error });
+      },
     };
   }
-  const p = active.p;
+  const p = state.p;
   if (p.generated(file) || matches(file, p.cfg.ignore)) return {};
   function visit(node: any, require = false, typeOnly = false) {
     if (!node) return;
@@ -64,7 +85,8 @@ function create(context: any) {
     ExportAllDeclaration: (n: any) =>
       visit(n.source, false, n.exportKind === "type"),
     ImportExpression: (n: any) => visit(n.source),
-    TSExternalModuleReference: (n: any) => visit(n.expression, true),
+    TSExternalModuleReference: (n: any) =>
+      visit(n.expression, true, n.parent?.importKind === "type"),
     TSImportType: (n: any) => visit(n.source ?? n.argument, false, true),
     CallExpression: (n: any) => visit(callArgument(n), true),
   };

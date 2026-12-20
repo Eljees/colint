@@ -1,8 +1,32 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, symlinkSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  symlinkSync,
+  mkdirSync,
+  readdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, relative } from "node:path";
 import { isSource } from "./project.ts";
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    return err.code === "EPERM";
+  }
+}
+// Sync work blocks signal handlers, so a cancelled check cannot clean up.
+// The next check removes the snapshots of processes that no longer run.
+function sweep() {
+  for (const name of readdirSync(tmpdir())) {
+    const pid = Number(/^colint-index-(\d+)-/.exec(name)?.[1]);
+    if (pid && pid !== process.pid && !alive(pid))
+      rmSync(join(tmpdir(), name), { recursive: true, force: true });
+  }
+}
 export function staged<T>(
   root: string,
   config: string | undefined,
@@ -15,29 +39,46 @@ export function staged<T>(
   };
   if (execFileSync("git", ["rev-parse", "--show-prefix"], opts).trim())
     throw Error("Use the repository root for --staged.");
-  const dir = mkdtempSync(join(tmpdir(), "colint-index-"));
+  if (execFileSync("git", ["ls-files", "--unmerged", "-z"], opts))
+    throw Error("Resolve merge conflicts before checking staged changes.");
+  sweep();
+  const dir = mkdtempSync(join(tmpdir(), "colint-index-" + process.pid + "-"));
   try {
+    // The written tree is what a commit records, so it omits intent-to-add entries.
+    const tree = execFileSync("git", ["write-tree"], opts).trim();
     const names: string[] = [];
+    const links: [string, string][] = [];
     for (const row of execFileSync(
       "git",
-      ["ls-files", "--stage", "-z"],
+      ["ls-tree", "-r", "-z", tree],
       opts,
     ).split("\0")) {
       if (!row) continue;
-      const [mode, , stage] = row.slice(0, row.indexOf("\t")).split(" ");
+      const [mode, , sha] = row.slice(0, row.indexOf("\t")).split(" ");
       const path = row.slice(row.indexOf("\t") + 1);
-      if (stage !== "0")
-        throw Error("Resolve merge conflicts before checking staged changes.");
-      if (mode === "120000" && isSource(path))
-        throw Error("Unsupported staged source symlink " + path);
-      if (mode.startsWith("100")) names.push(path);
+      if (mode === "120000") {
+        if (isSource(path))
+          throw Error("Unsupported staged source symlink " + path);
+        links.push([path, sha]);
+      } else if (mode.startsWith("100")) names.push(path);
     }
     if (names.length)
       execFileSync(
         "git",
-        ["checkout-index", "--prefix=" + dir + "/", "--stdin", "-z"],
+        [
+          "checkout-index",
+          "--ignore-skip-worktree-bits",
+          "--prefix=" + dir + "/",
+          "--stdin",
+          "-z",
+        ],
         { ...opts, input: names.join("\0") + "\0" },
       );
+    for (const [path, sha] of links) {
+      const target = execFileSync("git", ["cat-file", "blob", sha], opts);
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      symlinkSync(target, join(dir, path));
+    }
     const packages = new Set([
       ".",
       ...names.filter((f) => f.endsWith("/package.json")).map(dirname),

@@ -1,12 +1,19 @@
 import { resolve, dirname, relative } from "node:path";
-import { readFileSync, statSync } from "node:fs";
-import { loadConfig, type Config } from "./config.ts";
-import { Project, type Edge } from "./project.ts";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { loadPolicy, type Config } from "./config.ts";
+import { Project, packageName, type Edge } from "./project.ts";
 import { parse, type Parsed } from "./source.ts";
+import { cyclic } from "./cycles.ts";
 import { analyze, type Finding } from "./analysis.ts";
 export { defineConfig, type Config } from "./config.ts";
 export type { Finding } from "./analysis.ts";
-type Issue = { file: string; rule: "parse"; message: string };
+type Issue = {
+  file: string;
+  rule: "parse";
+  message: string;
+  line: number;
+  column: number;
+};
 export type Cache = Map<string, { key: string; item: Parsed }>;
 export type Report = {
   files: number;
@@ -23,13 +30,20 @@ export class Session {
   cache: Cache;
   issues: Issue[] = [];
   sources = new Map<string, Edge[]>();
+  policy: Set<string>;
+  /** `policyFiles` lists the files that define `input`; edits to them need a new session. */
   constructor(
     root: string,
-    input: Config = loadConfig(root),
+    input?: Config,
     cache: Cache = new Map(),
+    policyFiles?: string[],
   ) {
+    if (!input) ({ config: input, files: policyFiles } = loadPolicy(root));
     this.p = new Project(root, input);
     this.cache = cache;
+    this.policy = new Set(
+      (policyFiles ?? []).map((f) => relative(this.p.root, resolve(f))),
+    );
     for (const file of this.p.files) this.read(file);
   }
   private read(file: string, force = false) {
@@ -42,17 +56,18 @@ export class Session {
       entry = { key, item: parse(file, readFileSync(path, "utf8")) };
       this.cache.set(file, entry);
     }
-    for (const message of entry.item.errors)
-      this.issues.push({ rule: "parse", file, message });
+    for (const error of entry.item.errors)
+      this.issues.push({ rule: "parse", file, ...error });
     this.sources.set(
       file,
       entry.item.requests.map((r) => this.p.edge(file, r)),
     );
   }
-  update(files: string[]) {
-    this.issues = this.issues.filter((x) => !files.includes(x.file));
+  update(paths: string[]) {
+    const files = new Set(paths);
+    this.issues = this.issues.filter((x) => !files.has(x.file));
     for (const file of files) {
-      if (!this.sources.has(file) || file.endsWith("config.ts"))
+      if (!this.sources.has(file) || this.policy.has(file))
         throw Error(
           "Start a new session when the file inventory or configuration changes.",
         );
@@ -114,14 +129,26 @@ export class Session {
     const risks = new Set<string>(),
       history = new Set<string>();
     const occupied = new Set(p.paths);
-    const reverse = new Map<string, string>();
-    const suspect = new Set(
-      before.findings
-        .filter((f) =>
-          ["parse", "unresolved", "cycle", "re-export"].includes(f.rule),
+    // Ignored files are absent from the inventory but still block a move on disk.
+    const blocked = (to: string) => {
+      if (occupied.has(to) || existsSync(resolve(p.root, to))) return true;
+      for (let d = dirname(to); d !== "."; d = dirname(d)) {
+        const path = resolve(p.root, d);
+        if (
+          occupied.has(d) ||
+          (existsSync(path) && !statSync(path).isDirectory())
         )
-        .flatMap((f) => f.cycle ?? [f.file]),
-    );
+          return true;
+      }
+      return false;
+    };
+    const reverse = new Map<string, string>();
+    const suspect = new Set([
+      ...cyclic(edges),
+      ...before.findings
+        .filter((f) => ["parse", "unresolved", "re-export"].includes(f.rule))
+        .map((f) => f.file),
+    ]);
     for (; rounds < 64; rounds++) {
       reverse.clear();
       for (const [original, file] of positions) reverse.set(file, original);
@@ -147,7 +174,7 @@ export class Session {
           );
           continue;
         }
-        if (occupied.has(to) || reverse.has(to)) {
+        if (reverse.has(to) || blocked(to)) {
           risks.add("Occupied destination " + to + " for " + id);
           continue;
         }
@@ -200,7 +227,14 @@ export class Session {
         relative(dirname(source), target) === relative(dirname(e.from), e.to)
       )
         continue;
-      if (!e.spec.startsWith(".") && target === e.to) continue;
+      // Aliases and TypeScript paths resolve relative to the importing file, so
+      // a moved source can lose them even when its target stays in place.
+      if (
+        !e.spec.startsWith(".") &&
+        target === e.to &&
+        (source === e.from || p.named.has(packageName(e.spec)))
+      )
+        continue;
       updates.push({
         file: e.from,
         line: e.line,

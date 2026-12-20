@@ -19,21 +19,21 @@ To use the private package in a different repository, run `npm pack` here after 
 
 ## Run the checks
 
-| Command | Result |
-| --- | --- |
-| `colint check` | Check the full project. Save the complete result in `.colint/report.json`. |
-| `colint check --staged` | Check a temporary copy of the complete Git index. Use installed dependencies and the staged project configuration. |
-| `colint watch` | Parse changed files again. Recheck the graph. Rebuild the session after additions, deletions or configuration changes. |
-| `colint list --rule placement --limit 5 --json` | Read a page from the saved report. Use the returned `next` value with `--cursor`. |
-| `colint explain ID` | Show the evidence for one finding in the saved report. |
-| `colint plan` | Save the current report and a simulation in `.colint/plan.json`. |
-| `colint report` | Also create a self-contained `.colint/report.html`. Open it locally. |
+| Command                                         | Result                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `colint check`                                  | Check the full project. Save the complete result in `.colint/report.json`.                                                                                                                                                                                                      |
+| `colint check --staged`                         | Check a temporary copy of the complete Git index. Use installed dependencies and the staged project configuration.                                                                                                                                                              |
+| `colint watch`                                  | Parse changed files again. Recheck the graph. Rebuild the session after additions, deletions or policy changes. The report directory must be outside the project. Watch does not see changes to the Git index only (`git add -f`, `git rm --cached`). Restart watch after them. |
+| `colint list --rule placement --limit 5 --json` | Read a page from the saved report. Use the returned `next` value with `--cursor`.                                                                                                                                                                                               |
+| `colint explain ID`                             | Show the evidence for one finding in the saved report.                                                                                                                                                                                                                          |
+| `colint plan`                                   | Save the current report and a simulation in `.colint/plan.json`.                                                                                                                                                                                                                |
+| `colint report`                                 | Also create a self-contained `.colint/report.html`. Open it locally.                                                                                                                                                                                                            |
 
-Checks return 0 for success, 1 for findings, and 2 for execution errors. The simulation uses the current findings for its exit status. List and explain return 0 on a successful read. Select a report directory with `--out`. Use separate directories to retain multiple runs. Only plan and report update the simulation. Reports contain project paths and dependency data.
+Checks return 0 for success, 1 for findings, and 2 for execution errors. The simulation uses the current findings for its exit status. List and explain return 0 on a successful read. Select a report directory with `--out`. Use separate directories to retain multiple runs. Only plan and report update the simulation. Each run writes a new `generation` value in `report.json` and `plan.json`. The plan applies to the report only when the two values are equal. Reports contain project paths and dependency data.
 
 For agents, start with `check --json`. Output defaults to ten findings and a budget of about 8 KB. Use `list --workspace apps/shop`, `--path src/cart` or `--rule` to narrow the results. Filters do not change the check status. IDs include the rule, file, target, proposed path and occurrence number. Line changes alone do not change an ID. Use `explain ID --all` for large records. Reserve `--all` for explicit full output.
 
-Use `colint check --staged` in the pre-commit hook and `colint check --fresh` in CI. Run both at the repository root. Do not pass a list of changed files. A removed import can change ownership in an unchanged file. The staged check requires Git, temporary disk space and installed dependencies. It rejects unresolved merges and source symlinks. A policy outside the repository uses its current disk contents.
+Use `colint check --staged` in the pre-commit hook and `colint check --fresh` in CI. Run both at the repository root. Do not pass a list of changed files. A removed import can change ownership in an unchanged file. The staged check requires Git, temporary disk space and installed dependencies. It checks the tree that a commit records, so it excludes intent-to-add files. It includes files outside a sparse checkout. It rejects unresolved merges and source symlinks. It does not include submodules. A policy outside the repository uses its current disk contents. After a cancelled check, the next staged check removes the old temporary copy.
 
 ## Configure Oxlint
 
@@ -46,7 +46,7 @@ Merge these fields into the root Oxlint configuration after you install the arch
 }
 ```
 
-Run Oxlint from the project root. To select a file, use `["error", {"config":"policy.json"}]`. The plugin resolves its optional `root` from the Oxlint working directory and `config` from that root. It checks application isolation, layers, public APIs, declared dependencies, directory visibility and unresolved imports. It caches project metadata for up to five seconds per process. Use the CLI to enforce every rule. An Oxlint suppression cannot suppress a CLI finding.
+Run Oxlint from the project root. If the plugin cannot load the policy, it reports one `[policy]` error and skips the checks. To select a file, use `["error", {"config":"policy.json"}]`. The plugin resolves its optional `root` from the Oxlint working directory and `config` from that root. It checks application isolation, layers, public APIs, declared dependencies, directory visibility and unresolved imports. It caches project metadata for up to five seconds per process. Use the CLI to enforce every rule. An Oxlint suppression cannot suppress a CLI finding.
 
 ## Set a policy
 
@@ -92,7 +92,7 @@ Paths use forward slashes and root-relative picomatch patterns. Each package man
 - **re-export** follows explicit named forwards inside a workspace and checks the original consumer. Namespace access, star expansion and arbitrary wrappers have no symbol tracing. Direct imports are still checked.
 - **parse** reports syntax errors. **unresolved** reports unknown local targets and computed imports that cannot be reduced to strings. Unknown bare package names are external unless recognized as aliases. Use `external` only for trusted specifiers that need no checks.
 
-The default test patterns include test and spec suffixes and test, tests, __tests__ and e2e directories. Tests do not control production placement. Test helpers can use test consumers. The default development paths include scripts directories and configuration files. The `tests` and `development` lists replace their defaults. Use `generated` to skip analysis of generated sources. Use `ignore` to remove paths from discovery. Overrides apply in order. Lists of entry points, generated paths, tests and development files accumulate. Rule and alias keys merge.
+The default test patterns include test and spec suffixes and test, tests, **tests** and e2e directories. Tests and development files do not control production placement. Test helpers can use test consumers. The default development paths include scripts directories and configuration files. The `tests` and `development` lists replace their defaults. Use `generated` to skip analysis of generated sources. Use `ignore` to remove paths from discovery. Overrides apply in order. Lists of entry points, generated paths, tests and development files accumulate. Rule and alias keys merge.
 
 Set a rule to `"off"` or `"error"` under `rules`. Prefer a narrow exception with a reason. Match the source and resolved target, or the import specifier for direct imports. For a file-only finding, use the file as both paths.
 

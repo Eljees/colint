@@ -30,7 +30,7 @@ export class Diagnostics {
   }
   add(data: Data, spec?: string) {
     const { file, rule, target } = data;
-    if (this.p.settings(file).rules[rule] === "off") return;
+    if (this.p.settings(file).rules[rule] === "off") return false;
     const idx = this.p.cfg.exceptions?.findIndex(
       (x) =>
         x.rule === rule &&
@@ -39,7 +39,7 @@ export class Diagnostics {
     );
     if (idx !== undefined && idx >= 0) {
       this.used.add(idx);
-      return;
+      return false;
     }
     const key = [rule, file, target ?? "", data.destination ?? ""].join("\0");
     const n = this.ids.get(key) ?? 0;
@@ -55,6 +55,7 @@ export class Diagnostics {
       workspace: this.p.owner(file).dir,
       ...data,
     });
+    return true;
   }
   edge(e: Edge) {
     if (e.external) return;
@@ -86,10 +87,9 @@ export class Diagnostics {
     if (dest && dest !== source) {
       const role = source.role,
         otherRole = dest.role;
-      if (
-        otherRole &&
-        (cfg.applications ?? ["applications"]).includes(otherRole)
-      ) {
+      const isolated =
+        !!otherRole &&
+        (cfg.applications ?? ["applications"]).includes(otherRole) &&
         report({
           ...at,
           rule: "application-isolation",
@@ -98,7 +98,8 @@ export class Diagnostics {
             dest.name +
             " into a library.",
         });
-      } else if (
+      if (
+        !isolated &&
         role &&
         otherRole &&
         cfg.boundaries?.[role] &&
@@ -190,7 +191,7 @@ export function analyze(
   for (const e of edges) {
     d.edge(e);
     if (!e.to) continue;
-    if (p.test(e.from) && !p.test(e.to)) continue;
+    if (p.dev(e.from) && !p.dev(e.to)) continue;
     used.add(e.to);
     if (p.owner(e.from) !== p.owner(e.to)) continue;
     let list = inbound.get(e.to);
@@ -200,14 +201,23 @@ export function analyze(
   for (const file of files) {
     if (p.fixed(file)) continue;
     const consumers = [...(inbound.get(file) ?? [])].sort();
-    if (!used.has(file) && !p.test(file))
+    if (!used.has(file) && !p.dev(file))
       d.add({
         file,
         rule: "orphan",
         message:
           "No production consumer. Check for an entry point or remove unused code.",
       });
-    const move = home(file, consumers, p.settings(file).colocation);
+    const policies = consumers.map((c) => p.settings(c).colocation);
+    const shared =
+      policies.length > 0 &&
+      policies.every((x) => JSON.stringify(x) === JSON.stringify(policies[0]));
+    const move = home(
+      file,
+      consumers,
+      shared ? policies[0] : p.settings(file).colocation,
+      (c) => visible(c, file, p.settings(c).colocation),
+    );
     if (move)
       d.add({
         file,
@@ -258,8 +268,8 @@ function forwarded(d: Diagnostics, edges: Edge[]) {
       let name = imported,
         current = e.to;
       const seen = new Set<string>();
-      while (!seen.has(current)) {
-        seen.add(current);
+      while (!seen.has(current + "\0" + name)) {
+        seen.add(current + "\0" + name);
         const hop = forwards.get(current)?.get(name);
         if (!hop || p.owner(hop.target) !== p.owner(e.from)) break;
         name = hop.name;

@@ -172,3 +172,120 @@ test("type queries and type exports resolve the types condition", (t) => {
   assert.equal(r.local, 2);
   assert.deepEqual(r.findings, []);
 });
+test("parentheses, empty re-exports, type import-equals and syntax errors keep their evidence", (t) => {
+  const root = project(t, {
+    "package.json": '{"name":"root","dependencies":{"kit":"*"}}',
+    "src/main.ts": `export {} from "./gone.ts"
+const lazy = () => import(("./lazy.ts"))
+import type Kit = require("kit")`,
+    "src/lazy.ts": "",
+    "src/broken.ts": "\n  const = 1",
+    "packages/kit/package.json":
+      '{"name":"kit","exports":{".":{"types":"./types.d.ts","default":"./run.js"}}}',
+    "packages/kit/types.d.ts": "export {}",
+  });
+  const r = check(root, { entrypoints: ["src/main.ts", "src/broken.ts"] });
+  assert.deepEqual(
+    r.findings.filter((f) => f.rule !== "orphan").map((f) => [f.rule, f.file]),
+    [
+      ["parse", "src/broken.ts"],
+      ["unresolved", "src/main.ts"],
+    ],
+  );
+  assert.equal(
+    r.findings.find((f) => f.rule === "unresolved")!.target,
+    "./gone.ts",
+  );
+  const parse = r.findings.find((f) => f.rule === "parse")!;
+  assert.equal(parse.line, 2);
+  assert.ok(parse.column > 1);
+});
+test("the resolver follows inherited paths, aliases, request conditions and extension substitution", (t) => {
+  const root = project(t, {
+    "package.json":
+      '{"name":"root","imports":{"#svc":{"import":"./src/client.ts","require":"./src/server.ts"}},"dependencies":{"lib":"*"}}',
+    "tsconfig.base.json":
+      '{"compilerOptions":{"paths":{"@app/*":["./src/*"]}}}',
+    "tsconfig.json": '{"extends":"./tsconfig.base.json"}',
+    "src/main.ts": `import "@app/missing"
+import "./util.js"
+const s = require("#svc")
+import "lib"`,
+    "src/util.ts": "",
+    "src/util.js": "",
+    "src/client.ts": "",
+    "src/server.ts": "",
+    "packages/lib/package.json": '{"name":"lib","exports":"./dist/index.js"}',
+    "packages/lib/src/index.ts": "",
+  });
+  const r = check(root, {
+    entrypoints: ["src/main.ts"],
+    aliases: { lib: "packages/lib/src/index.ts" },
+  });
+  assert.deepEqual(r.findings.map((f) => [f.rule, f.file, f.target]).sort(), [
+    ["orphan", "src/client.ts", undefined],
+    ["orphan", "src/util.js", undefined],
+    ["unresolved", "src/main.ts", "@app/missing"],
+  ]);
+});
+test("the layer rule applies when application isolation is off", (t) => {
+  const root = project(t, {
+    "apps/a/package.json": '{"name":"a","dependencies":{"b":"*"}}',
+    "apps/a/main.ts": 'import "b"',
+    "apps/b/package.json": '{"name":"b","exports":"./main.ts"}',
+    "apps/b/main.ts": "",
+  });
+  const r = check(root, {
+    entrypoints: ["apps/*/main.ts"],
+    boundaries: { applications: [] },
+    rules: { "application-isolation": "off" },
+  });
+  assert.deepEqual(
+    r.findings.map((f) => f.rule),
+    ["layer"],
+  );
+});
+test("a blocked wildcard export is not a broad export", (t) => {
+  const root = project(t, {
+    "packages/kit/package.json":
+      '{"name":"kit","exports":{".":"./index.ts","./*":null}}',
+    "packages/kit/index.ts": "",
+  });
+  assert.deepEqual(check(root).findings, []);
+});
+test("override test patterns add to the defaults", (t) => {
+  const root = project(t, {
+    "src/main.ts": 'import "./helper.ts"',
+    "src/helper.ts": "",
+    "src/helper.test.ts": 'import "./helper.ts"',
+  });
+  const r = check(root, {
+    entrypoints: ["src/main.ts"],
+    overrides: [{ files: ["**/*.ts"], tests: ["**/*.case.ts"] }],
+  });
+  assert.deepEqual(r.findings, []);
+});
+test("a named forward chain that returns to a file under another name is traced", (t) => {
+  const root = project(t, {
+    "src/page.ts": 'import {foo} from "./core/a.ts"',
+    "src/core/a.ts":
+      'export {foo} from "./b.ts"\nexport {baz as bar} from "./b.ts"',
+    "src/core/b.ts":
+      'export {bar as foo} from "./a.ts"\nexport {secret as baz} from "./hidden/x.ts"',
+    "src/core/hidden/x.ts": "export const secret = 1",
+  });
+  const r = check(root, {
+    entrypoints: ["src/page.ts"],
+    layers: {
+      ui: ["src/page.ts"],
+      core: ["src/core/*.ts"],
+      hidden: ["src/core/hidden/**"],
+    },
+    layerImports: { ui: ["core"], core: ["hidden"], hidden: [] },
+    rules: { cycle: "off" },
+  });
+  assert.deepEqual(
+    r.findings.map((f) => [f.rule, f.file, f.target]),
+    [["re-export", "src/page.ts", "src/core/hidden/x.ts"]],
+  );
+});

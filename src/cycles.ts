@@ -60,3 +60,57 @@ export function cycles(p: Project, edges: Edge[], workspace: boolean) {
     message: "Break the cycle by extracting the common dependency.",
   }));
 }
+
+export function cyclic(edges: Edge[]) {
+  const adj = new Map<string, string[]>();
+  for (const e of edges)
+    if (e.to) {
+      let list = adj.get(e.from);
+      if (!list) adj.set(e.from, (list = []));
+      list.push(e.to);
+    }
+  const index = new Map<string, number>(),
+    low = new Map<string, number>(),
+    onStack = new Set<string>(),
+    stack: string[] = [],
+    members = new Set<string>();
+  for (const start of adj.keys()) {
+    if (index.has(start)) continue;
+    const work: { at: string; next: number }[] = [];
+    const enter = (at: string) => {
+      index.set(at, index.size);
+      low.set(at, index.get(at)!);
+      stack.push(at);
+      onStack.add(at);
+      work.push({ at, next: 0 });
+    };
+    enter(start);
+    while (work.length) {
+      const top = work.at(-1)!,
+        out = adj.get(top.at) ?? [];
+      if (top.next < out.length) {
+        const to = out[top.next++];
+        if (!index.has(to)) enter(to);
+        else if (onStack.has(to))
+          low.set(top.at, Math.min(low.get(top.at)!, index.get(to)!));
+        continue;
+      }
+      work.pop();
+      if (work.length) {
+        const parent = work.at(-1)!.at;
+        low.set(parent, Math.min(low.get(parent)!, low.get(top.at)!));
+      }
+      if (low.get(top.at) !== index.get(top.at)) continue;
+      const component: string[] = [];
+      let v: string;
+      do {
+        v = stack.pop()!;
+        onStack.delete(v);
+        component.push(v);
+      } while (v !== top.at);
+      if (component.length > 1 || out.includes(top.at))
+        for (const c of component) members.add(c);
+    }
+  }
+  return members;
+}

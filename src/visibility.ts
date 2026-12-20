@@ -20,7 +20,12 @@ export function visible(from: string, to: string, policy: Policy) {
   const branch = t.slice(common === "." ? 0 : common.length + 1).split("/")[0];
   return t !== common && policy.sharedDirectories.includes(branch);
 }
-export function home(file: string, users: string[], policy: Policy) {
+export function home(
+  file: string,
+  users: string[],
+  policy: Policy,
+  sees = (user: string) => visible(user, file, policy),
+) {
   if (!users.length) return;
   const current = dirname(file),
     dirs = users.map((f) => dirname(f)),
@@ -43,7 +48,7 @@ export function home(file: string, users: string[], policy: Policy) {
   }
   if (
     (inside(common, current) && common !== current) ||
-    users.some((f) => !visible(f, file, policy))
+    users.some((f) => !sees(f))
   )
     return { rule: "placement" as const, destination: dest };
 }

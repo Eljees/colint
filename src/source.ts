@@ -9,8 +9,10 @@ export type Request = {
   require?: boolean;
   typeOnly?: boolean;
 };
-export type Parsed = { requests: Request[]; errors: string[] };
+export type ParseError = { message: string; line: number; column: number };
+export type Parsed = { requests: Request[]; errors: ParseError[] };
 export function literal(n: any): string | undefined {
+  if (n?.type === "ParenthesizedExpression") return literal(n.expression);
   if (n?.type === "Literal" && typeof n.value === "string") return n.value;
   if (n?.type === "TemplateLiteral" && !n.expressions.length)
     return n.quasis[0].value.cooked;
@@ -35,9 +37,7 @@ export function parse(file: string, source: string): Parsed {
   const starts = [0];
   for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1))
     starts.push(i + 1);
-  function add(start: number, spec?: string) {
-    const known = offsets.get(start);
-    if (known) return known;
+  function position(start: number) {
     let lo = 0,
       hi = starts.length;
     while (lo + 1 < hi) {
@@ -45,11 +45,12 @@ export function parse(file: string, source: string): Parsed {
       if (starts[m] <= start) lo = m;
       else hi = m;
     }
-    const r: Request = {
-      spec: spec ?? "<computed>",
-      line: lo + 1,
-      column: start - starts[lo] + 1,
-    };
+    return { line: lo + 1, column: start - starts[lo] + 1 };
+  }
+  function add(start: number, spec?: string) {
+    const known = offsets.get(start);
+    if (known) return known;
+    const r: Request = { spec: spec ?? "<computed>", ...position(start) };
     if (spec === undefined) r.dynamic = true;
     requests.push(r);
     offsets.set(start, r);
@@ -78,10 +79,30 @@ export function parse(file: string, source: string): Parsed {
     }
   if (
     p.module.dynamicImports.length ||
-    /\brequire\b|\bimport\s*(?:\(|\/)/.test(source)
+    /\brequire\b|\bimport\s*(?:\(|\/)|\bexport\s*(?:type\s*)?\{\s*\}/.test(
+      source,
+    )
   ) {
     function visit(n: any) {
       if (!n || typeof n !== "object") return;
+      if (
+        n.type === "ExportNamedDeclaration" &&
+        n.source &&
+        !offsets.has(n.source.start)
+      ) {
+        const r = add(n.source.start, literal(n.source));
+        if (n.exportKind === "type") r.typeOnly = true;
+      }
+      if (
+        n.type === "TSImportEqualsDeclaration" &&
+        n.moduleReference?.type === "TSExternalModuleReference"
+      ) {
+        const r = add(
+          n.moduleReference.expression.start,
+          literal(n.moduleReference.expression),
+        );
+        if (n.importKind === "type") r.typeOnly = true;
+      }
       if (n.type === "ImportExpression") add(n.source.start, literal(n.source));
       if (n.type === "TSImportType")
         add(n.source.start, literal(n.source)).typeOnly = true;
@@ -95,5 +116,11 @@ export function parse(file: string, source: string): Parsed {
     }
     visit(p.program);
   }
-  return { requests, errors: p.errors.map((e) => e.message) };
+  return {
+    requests,
+    errors: p.errors.map((e) => ({
+      message: e.message,
+      ...position(e.labels?.[0]?.start ?? 0),
+    })),
+  };
 }

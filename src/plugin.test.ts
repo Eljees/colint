@@ -32,3 +32,42 @@ test("Oxlint reports type, re-export, dynamic and CommonJS violations on the imp
     [1, 2, 3, 4],
   );
 });
+function oxlint(root: string) {
+  const r = spawnSync(
+    resolve("node_modules/.bin/oxlint"),
+    ["--format", "json", "src"],
+    { cwd: root, encoding: "utf8" },
+  );
+  const rows = JSON.parse(r.stdout).diagnostics.filter(
+    (d: any) => d.code === "colint(boundaries)",
+  );
+  return { ...r, rows };
+}
+const rc = JSON.stringify({
+  jsPlugins: [{ name: "colint", specifier: resolve("dist/plugin.js") }],
+  rules: { "colint/boundaries": "error" },
+});
+test("Oxlint reports one policy error instead of a failure for each file", (t) => {
+  const root = project(t, {
+    "colint.config.json": '{"unknown":1}',
+    "src/a.ts": 'import "./b.ts"',
+    "src/b.ts": "",
+    ".oxlintrc.json": rc,
+  });
+  const r = oxlint(root);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.equal(r.rows.length, 1, r.stdout);
+  assert.match(r.rows[0].message, /\[policy\]/);
+});
+test("Oxlint resolves type import-equals with the types condition", (t) => {
+  const root = project(t, {
+    "package.json": '{"name":"root","dependencies":{"kit":"*"}}',
+    "src/a.ts": 'import type Kit = require("kit")',
+    "packages/kit/package.json":
+      '{"name":"kit","exports":{".":{"types":"./types.d.ts","default":"./run.js"}}}',
+    "packages/kit/types.d.ts": "export {}",
+    ".oxlintrc.json": rc,
+  });
+  const r = oxlint(root);
+  assert.deepEqual(r.rows, [], r.stdout);
+});

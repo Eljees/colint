@@ -2,11 +2,13 @@
 import { html } from "./report.ts";
 import { staged } from "./staged.ts";
 import { parseArgs } from "node:util";
-import { join, resolve, relative } from "node:path";
+import { join, resolve, relative, isAbsolute, posix } from "node:path";
+import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
   existsSync,
 } from "node:fs";
@@ -17,8 +19,8 @@ import {
   type Cache,
   type Plan,
 } from "./index.ts";
-import { pathToFileURL } from "node:url";
-import { configPath, loadConfig } from "./config.ts";
+import { loadPolicy } from "./config.ts";
+import { skip } from "./project.ts";
 import { inside } from "./visibility.ts";
 const help = `colint [check|list|explain ID|plan|report|watch] [options]
 --root DIR    Project (default cwd)    --config FILE   TypeScript or JSON policy
@@ -73,21 +75,64 @@ async function main() {
     cursor < 0
   )
     throw Error("Invalid page size or cursor");
-  function save(file: string, data: unknown) {
+  // Readers pair report.json with plan.json, so every artifact is written
+  // before any rename, and report.json is renamed last.
+  function save(files: [string, unknown][]) {
     mkdirSync(out, { recursive: true });
-    const path = join(out, file),
-      tmp = path + "." + process.pid + ".tmp";
-    writeFileSync(tmp, typeof data === "string" ? data : JSON.stringify(data), {
-      mode: 0o600,
+    const staged = files.map(([file, data]) => {
+      const path = join(out, file),
+        tmp = path + "." + process.pid + ".tmp";
+      return { path, tmp, data };
     });
-    renameSync(tmp, path);
+    try {
+      for (const { tmp, data } of staged)
+        writeFileSync(
+          tmp,
+          typeof data === "string" ? data : JSON.stringify(data),
+          { mode: 0o600 },
+        );
+      for (const { tmp, path } of staged) renameSync(tmp, path);
+    } finally {
+      for (const { tmp } of staged) rmSync(tmp, { force: true });
+    }
+  }
+  const filter = (value?: string) => {
+    if (value === undefined) return;
+    const path = posix
+      .normalize(
+        (isAbsolute(value) ? relative(root, value) : value).replaceAll(
+          "\\",
+          "/",
+        ),
+      )
+      .replace(/\/+$/, "");
+    return path || ".";
+  };
+  const pathFilter = filter(o.path),
+    workspaceFilter = filter(o.workspace);
+  function render(f: Partial<Finding>) {
+    const lines = [
+      f.id +
+        " " +
+        f.rule +
+        " " +
+        f.file +
+        ":" +
+        f.line +
+        (f.target ? " → " + f.target : ""),
+      f.message ?? "",
+    ];
+    if (f.destination) lines.push("Suggested location " + f.destination);
+    if (f.consumers) lines.push("Consumers " + f.consumers.join(", "));
+    if (f.cycle) lines.push(f.cycle.join(" → "));
+    return lines;
   }
   function show(result: Report, info: Record<string, unknown> = {}) {
     const filtered = result.findings.filter(
       (f) =>
         (!o.rule || f.rule === o.rule) &&
-        (!o.workspace || f.workspace === o.workspace) &&
-        (!o.path || inside(f.file, o.path)) &&
+        (!workspaceFilter || f.workspace === workspaceFilter) &&
+        (!pathFilter || inside(f.file, pathFilter)) &&
         (!id || id === f.id),
     );
     if (id && !filtered.length)
@@ -108,7 +153,9 @@ async function main() {
       cursor,
       o.all ? undefined : cursor + limit,
     )) {
-      const cost = Buffer.byteLength(JSON.stringify(f)) + 2;
+      const cost =
+        Buffer.byteLength(o.json ? JSON.stringify(f) : render(f).join("\n")) +
+        2;
       if (!o.all && used + cost > 7950) {
         if (!page.length)
           page.push({
@@ -143,22 +190,7 @@ async function main() {
         .map(([r, n]) => r + " " + n)
         .join(" | "),
     ];
-    for (const f of page) {
-      lines.push(
-        f.id +
-          " " +
-          f.rule +
-          " " +
-          f.file +
-          ":" +
-          f.line +
-          (f.target ? " → " + f.target : ""),
-        f.message ?? "",
-      );
-      if (f.destination) lines.push("Suggested location " + f.destination);
-      if (f.consumers) lines.push("Consumers " + f.consumers.join(", "));
-      if (f.cycle) lines.push(f.cycle.join(" → "));
-    }
+    for (const f of page) lines.push(...render(f));
     for (const [key, value] of Object.entries(info))
       lines.push(key + " " + value);
     lines.push("Report " + report);
@@ -182,16 +214,22 @@ async function main() {
   if (!o.fresh && !o.staged && existsSync(cacheFile)) {
     try {
       const saved = JSON.parse(readFileSync(cacheFile, "utf8"));
-      if (saved.root === root && saved.format === 2)
+      if (saved.root === root && saved.format === 3)
         for (const [key, value] of saved.entries) cache.set(key, value);
     } catch {}
   }
-  const session = (dir: string) =>
-    new Session(dir, loadConfig(dir, o.config), cache);
-  function publish(r: Report, plan?: Plan) {
-    save("report.json", { root, staged: !!o.staged, ...r });
-    if (!o.staged) save("cache.json", { format: 2, root, entries: [...cache] });
-    if (plan) save("plan.json", plan);
+  function session(dir: string, policy = loadPolicy(dir, o.config)) {
+    return new Session(dir, policy.config, cache, policy.files);
+  }
+  function publish(r: Report, plan?: Plan, page?: string) {
+    const generation = randomUUID();
+    const files: [string, unknown][] = [];
+    if (page) files.push(["report.html", page]);
+    if (plan) files.push(["plan.json", { generation, ...plan }]);
+    if (!o.staged)
+      files.push(["cache.json", { format: 3, root, entries: [...cache] }]);
+    files.push(["report.json", { generation, root, staged: !!o.staged, ...r }]);
+    save(files);
     show(
       r,
       plan
@@ -209,80 +247,86 @@ async function main() {
   }
   if (o.staged) {
     publish(
-      staged(root, o.config, (dir, cfg) =>
-        new Session(dir, loadConfig(dir, cfg)).check(),
-      ),
+      staged(root, o.config, (dir, cfg) => {
+        const policy = loadPolicy(dir, cfg);
+        return new Session(dir, policy.config, undefined, policy.files).check();
+      }),
     );
     return;
   }
   if (cmd === "watch") {
     const { watch } = await import("chokidar");
-    const extra = o.config ? resolve(o.config) : undefined;
-    if (out === root)
-      throw Error("Use a dedicated report folder for watch mode.");
-    let generation = 0;
-    const watcher = watch(extra ? [root, extra] : root, {
+    if (inside(root, out))
+      throw Error(
+        "Use a report folder outside the project path for watch mode.",
+      );
+    let policy = loadPolicy(root, o.config);
+    const outsideRoot = () =>
+      policy.files.filter((f) => relative(root, f).startsWith("../"));
+    const watched = new Set(outsideRoot());
+    const watcher = watch([root, ...watched], {
       ignoreInitial: true,
       ignored: (path) =>
-        path !== extra &&
+        !watched.has(path) &&
         (inside(path, out) ||
           relative(root, path)
             .split("/")
-            .some((part) =>
-              [
-                "node_modules",
-                ".git",
-                ".colint",
-                "dist",
-                ".venv",
-                ".turbo",
-                "coverage",
-                ".output",
-              ].includes(part),
-            )),
+            .some((part) => skip.has(part))),
     });
-    await new Promise<void>((done, reject) => {
-      watcher.once("ready", done);
-      watcher.once("error", reject);
-    });
+    let timer: NodeJS.Timeout | undefined;
+    const fail = (err: unknown) => {
+      clearTimeout(timer);
+      console.error(
+        "Colint watch stopped. " +
+          String((err as Error)?.message ?? err).slice(0, 2000),
+      );
+      process.exitCode = 2;
+      void watcher.close();
+    };
+    try {
+      await new Promise<void>((done, reject) => {
+        watcher.once("ready", () => {
+          watcher.off("error", reject);
+          done();
+        });
+        watcher.once("error", reject);
+      });
+    } catch (err) {
+      await watcher.close();
+      throw err;
+    }
+    watcher.on("error", fail);
     let current: Session;
     try {
-      current = session(root);
+      current = session(root, policy);
     } catch (err) {
       await watcher.close();
       throw err;
     }
     const edits = new Set<string>();
-    let timer: NodeJS.Timeout | undefined,
-      rebuild = false;
+    let rebuild = false;
     watcher.on("all", (kind, path) => {
       const file = relative(root, path);
       if (
         kind !== "change" ||
         !current.sources.has(file) ||
-        file.endsWith("config.ts") ||
-        path === extra
+        current.policy.has(file)
       )
         rebuild = true;
       edits.add(file);
       clearTimeout(timer);
-      const version = ++generation;
-      timer = setTimeout(async () => {
+      timer = setTimeout(() => {
         try {
           if (rebuild) {
-            const file = configPath(root, o.config);
-            if (file?.endsWith(".ts")) {
-              const url = pathToFileURL(file);
-              url.searchParams.set("revision", String(version));
-              const mod = await import(url.href);
-              if (version !== generation) return;
-              current = new Session(root, mod.default ?? mod, cache);
-            } else current = session(root);
+            policy = loadPolicy(root, o.config);
+            current = session(root, policy);
+            const added = outsideRoot().filter((f) => !watched.has(f));
+            for (const f of added) watched.add(f);
+            if (added.length) watcher.add(added);
             publish(current.check());
           } else publish(current.update([...edits]));
           rebuild = false;
         } catch (err) {
-          if (version !== generation) return;
           console.error(String(err).slice(0, 2000));
           rebuild = true;
           process.exitCode = 2;
@@ -296,8 +340,11 @@ async function main() {
   const s = session(root);
   if (cmd === "plan" || cmd === "report") {
     const result = s.plan();
-    if (cmd === "report") save("report.html", html(result, root));
-    publish(result.before, result);
+    publish(
+      result.before,
+      result,
+      cmd === "report" ? html(result, root) : undefined,
+    );
   } else publish(s.check());
 }
 main().catch((e) => {

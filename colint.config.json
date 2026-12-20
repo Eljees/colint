@@ -6,13 +6,5 @@
   "tests": [
     "src/*.test.ts",
     "src/fixture.ts"
-  ],
-  "exceptions": [
-    {
-      "rule": "unresolved",
-      "from": "src/cli.ts",
-      "to": "<computed>",
-      "reason": "Watch mode loads the selected TypeScript policy with a new revision after each edit."
-    }
   ]
 }
