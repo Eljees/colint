@@ -2,7 +2,7 @@ import { z } from "zod";
 import pm from "picomatch";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 export const rules = [
@@ -86,8 +86,14 @@ registerHooks({
     return result;
   },
 });
-const mod = await import(process.argv[1]);
-process.stdout.write(JSON.stringify({ config: mod.default ?? mod, files: [...files] }));
+import { writeSync } from "node:fs";
+try {
+  const mod = await import(process.argv[1]);
+  writeSync(3, JSON.stringify({ config: mod.default ?? mod, files: [...files] }));
+} catch (err) {
+  writeSync(3, JSON.stringify({ files: [...files] }));
+  throw err;
+}
 `;
 export type Policy = { config: Config; path?: string; files: string[] };
 export function loadPolicy(root: string, filename?: string): Policy {
@@ -99,30 +105,36 @@ export function loadPolicy(root: string, filename?: string): Policy {
       path,
       files: [path],
     };
-  let output: string;
+  // The policy can write to stdout, so the result has its own channel.
+  const r = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", loader, pathToFileURL(path).href],
+    {
+      cwd: resolve(root),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+    },
+  );
+  let result: { config?: Config; files?: string[] } = {};
   try {
-    output = execFileSync(
-      process.execPath,
-      ["--input-type=module", "-e", loader, pathToFileURL(path).href],
-      {
-        cwd: resolve(root),
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-  } catch (err: any) {
-    throw Error(
+    result = JSON.parse(String(r.output?.[3] ?? ""));
+  } catch {}
+  if (r.status !== 0 || r.error || !result.config) {
+    // Watch mode must also see the helpers of a policy that failed to load,
+    // so that a repair of one of them starts a new load.
+    const err: Error & { files?: string[] } = Error(
       "Cannot load policy " +
         path +
         ". " +
-        String(err.stderr || err.message)
+        String(r.stderr || r.error?.message || "No policy result")
           .trim()
           .slice(-2000),
     );
+    err.files = result.files ?? [path];
+    throw err;
   }
-  const { config, files } = JSON.parse(output);
-  return { config, path, files };
+  return { config: result.config, path, files: result.files ?? [path] };
 }
 export function loadConfig(root: string, filename?: string): Config {
   return loadPolicy(root, filename).config;

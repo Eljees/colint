@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { cycles } from "./cycles.ts";
 import { createHash } from "node:crypto";
 import { matches, type Rule } from "./config.ts";
@@ -31,16 +32,7 @@ export class Diagnostics {
   add(data: Data, spec?: string) {
     const { file, rule, target } = data;
     if (this.p.settings(file).rules[rule] === "off") return false;
-    const idx = this.p.cfg.exceptions?.findIndex(
-      (x) =>
-        x.rule === rule &&
-        matches(file, [x.from]) &&
-        (matches(target ?? file, [x.to]) || (!!spec && matches(spec, [x.to]))),
-    );
-    if (idx !== undefined && idx >= 0) {
-      this.used.add(idx);
-      return false;
-    }
+    if (this.exempt(rule, file, target, spec)) return false;
     const key = [rule, file, target ?? "", data.destination ?? ""].join("\0");
     const n = this.ids.get(key) ?? 0;
     this.ids.set(key, n + 1);
@@ -55,6 +47,17 @@ export class Diagnostics {
       workspace: this.p.owner(file).dir,
       ...data,
     });
+    return true;
+  }
+  exempt(rule: Rule, file: string, target?: string, spec?: string) {
+    const idx = this.p.cfg.exceptions?.findIndex(
+      (x) =>
+        x.rule === rule &&
+        matches(file, [x.from]) &&
+        (matches(target ?? file, [x.to]) || (!!spec && matches(spec, [x.to]))),
+    );
+    if (idx === undefined || idx < 0) return false;
+    this.used.add(idx);
     return true;
   }
   edge(e: Edge) {
@@ -208,15 +211,15 @@ export function analyze(
         message:
           "No production consumer. Check for an entry point or remove unused code.",
       });
-    const policies = consumers.map((c) => p.settings(c).colocation);
-    const shared =
-      policies.length > 0 &&
-      policies.every((x) => JSON.stringify(x) === JSON.stringify(policies[0]));
-    const move = home(
-      file,
-      consumers,
-      shared ? policies[0] : p.settings(file).colocation,
-      (c) => visible(c, file, p.settings(c).colocation),
+    const names = [
+      ...new Set(
+        [...consumers, file].flatMap(
+          (c) => p.settings(c).colocation.sharedDirectories,
+        ),
+      ),
+    ];
+    const move = home(file, consumers, names, (c, target) =>
+      visible(c, target, p.settings(c).colocation),
     );
     if (move)
       d.add({
@@ -228,7 +231,12 @@ export function analyze(
       });
   }
   for (const workspace of [false, true])
-    for (const c of cycles(p, edges, workspace)) d.add(c);
+    for (const c of cycles(p, edges, workspace, (a, b) =>
+      workspace
+        ? d.exempt("workspace-cycle", join(a, "package.json"), b)
+        : d.exempt("cycle", a, b),
+    ))
+      d.add(c);
   forwarded(d, edges);
   for (const [i, e] of (p.cfg.exceptions ?? []).entries())
     if (!d.used.has(i))
@@ -284,7 +292,7 @@ function forwarded(d: Diagnostics, edges: Edge[]) {
             p.cfg.layerImports?.[layer] &&
             !p.cfg.layerImports[layer].includes(other))
         ) {
-          d.add({
+          const reported = d.add({
             rule: "re-export",
             file: e.from,
             target: current,
@@ -296,7 +304,7 @@ function forwarded(d: Diagnostics, edges: Edge[]) {
               e.to +
               " from a restricted module. Extract a permitted contract.",
           });
-          break;
+          if (reported) break;
         }
       }
     }

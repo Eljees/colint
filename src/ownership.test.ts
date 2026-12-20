@@ -168,3 +168,180 @@ test("session updates accept source files named config.ts and reject other paths
   assert.throws(() => s.update(["colint.config.json"]));
   assert.throws(() => s.update(["src/new.ts"]));
 });
+test("placement picks a place that every consumer policy permits", (t) => {
+  const root = project(t, {
+    "src/a/page.ts": 'import "../other/util.ts"',
+    "src/b/page.ts": 'import "../other/util.ts"',
+    "src/other/util.ts": "",
+  });
+  const r = check(root, {
+    entrypoints: ["src/*/page.ts"],
+    overrides: [
+      {
+        files: ["src/a/**"],
+        colocation: {
+          sharedDirectories: ["common", "shared"],
+          ancestorImports: "shared-only",
+        },
+      },
+      { files: ["src/b/**"], colocation: { sharedDirectories: ["common"] } },
+    ],
+  });
+  assert.deepEqual(
+    r.findings
+      .filter((f) => f.rule === "placement")
+      .map((f) => [f.file, f.destination]),
+    [["src/other/util.ts", "src/common/util.ts"]],
+  );
+});
+test("a file that every consumer can see under different policies stays in place", (t) => {
+  const root = project(t, {
+    "src/a/page.ts": 'import "../common/util.ts"',
+    "src/b/page.ts": 'import "../common/util.ts"',
+    "src/common/util.ts": "",
+  });
+  const r = check(root, {
+    entrypoints: ["src/*/page.ts"],
+    overrides: [
+      { files: ["src/a/**"], colocation: { sharedDirectories: ["common"] } },
+      {
+        files: ["src/b/**"],
+        colocation: { sharedDirectories: ["common", "shared"] },
+      },
+    ],
+  });
+  assert.deepEqual(r.findings, []);
+});
+test("placement goes deeper when a consumer is inside the shared branch", async (t) => {
+  const { plan } = await import("./index.ts");
+  const root = project(t, {
+    "case/app.ts": 'import "./old/util.ts"',
+    "case/shared/feature/page.ts": 'import "../../old/util.ts"',
+    "case/old/util.ts": "",
+  });
+  const r = plan(root, {
+    entrypoints: ["case/app.ts", "case/shared/feature/page.ts"],
+  });
+  assert.equal(r.moves.length, 1);
+  assert.match(r.moves[0].to, /^case\/shared\//);
+  assert.deepEqual(r.after.findings, []);
+  assert.deepEqual(r.risks, []);
+});
+test("the planner keeps every member of a cycle in place", async (t) => {
+  const { plan } = await import("./index.ts");
+  const files = {
+    "x/a.ts": 'import "./b.ts";import "../other/c.ts"',
+    "x/b.ts": 'import "./a.ts"',
+    "other/c.ts": 'import "../x/b.ts"',
+  };
+  for (const rules of [{}, { cycle: "off" as const }]) {
+    const r = plan(project(t, files), { entrypoints: ["x/a.ts"], rules });
+    assert.ok(
+      r.before.findings.some((f) => f.file === "other/c.ts"),
+      JSON.stringify(r.before.findings),
+    );
+    assert.deepEqual(r.moves, []);
+    assert.match(r.risks.join(" "), /of other\/c.ts/);
+  }
+});
+test("a file at a required shared directory path blocks the move", async (t) => {
+  const { plan } = await import("./index.ts");
+  const root = project(t, {
+    "feature/a/x.ts": 'import "../../other/util.ts"',
+    "feature/b/y.ts": 'import "../../other/util.ts"',
+    "other/util.ts": "",
+    "feature/shared": "",
+  });
+  const r = plan(root, {
+    entrypoints: ["feature/a/x.ts", "feature/b/y.ts"],
+    ignore: ["feature/shared"],
+  });
+  assert.deepEqual(r.moves, []);
+  assert.match(
+    r.risks.join(" "),
+    /Occupied destination feature\/shared\/util.ts/,
+  );
+});
+test("the planner lists the imports to review, including context aliases", async (t) => {
+  const { plan } = await import("./index.ts");
+  const root = project(t, {
+    "src/feature/app.ts": 'import "./shared/u.ts"',
+    "src/feature/shared/u.ts": 'import "lib/v.ts"',
+    "src/feature/shared/v.ts": "",
+    "packages/lib/package.json": '{"name":"lib"}',
+  });
+  const r = plan(root, {
+    entrypoints: ["src/feature/app.ts", "src/feature/shared/v.ts"],
+    overrides: [
+      {
+        files: ["src/feature/shared/**"],
+        aliases: { lib: "src/feature/shared" },
+      },
+    ],
+  });
+  assert.deepEqual(r.moves, [
+    { from: "src/feature/shared/u.ts", to: "src/feature/u.ts" },
+  ]);
+  assert.deepEqual(
+    r.updates.map((u) => [u.file, u.spec, u.source, u.target]),
+    [
+      [
+        "src/feature/app.ts",
+        "./shared/u.ts",
+        "src/feature/app.ts",
+        "src/feature/u.ts",
+      ],
+      [
+        "src/feature/shared/u.ts",
+        "lib/v.ts",
+        "src/feature/u.ts",
+        "src/feature/shared/v.ts",
+      ],
+    ],
+  );
+});
+test("an exception for an unresolved import does not unlock its move", async (t) => {
+  const { plan } = await import("./index.ts");
+  const root = project(t, {
+    "checkout/app.ts": 'import "./shared/loader.ts"',
+    "checkout/shared/loader.ts":
+      'export const load = (n: string) => import("./plugins/" + n + ".ts")',
+  });
+  const r = plan(root, {
+    entrypoints: ["checkout/app.ts"],
+    exceptions: [
+      {
+        rule: "unresolved",
+        from: "checkout/**",
+        to: "**",
+        reason: "Plugins load by name.",
+      },
+    ],
+  });
+  assert.deepEqual(r.moves, []);
+  assert.match(r.risks.join(" "), /checkout\/shared\/loader.ts/);
+});
+test("session updates reject TypeScript policy files and keep state after a failed read", async (t) => {
+  const { Session } = await import("./index.ts");
+  const { writeFileSync, rmSync } = await import("node:fs");
+  const root = project(t, {
+    "colint.config.ts":
+      'import {rules} from "./policy/rules.ts"; export default {entrypoints:["src/*.ts"], rules}',
+    "policy/rules.ts": "export const rules = {}",
+    "src/a.ts": "const = 1",
+    "src/b.ts": "const = 2",
+  });
+  const s = new Session(root);
+  assert.throws(() => s.update(["colint.config.ts"]), /new session/);
+  assert.throws(() => s.update(["policy/rules.ts"]), /new session/);
+  writeFileSync(root + "/src/a.ts", "");
+  rmSync(root + "/src/b.ts");
+  assert.throws(() => s.update(["src/a.ts", "src/b.ts"]));
+  assert.deepEqual(
+    s
+      .check()
+      .findings.filter((f) => f.rule === "parse")
+      .map((f) => f.file),
+    ["src/a.ts", "src/b.ts"],
+  );
+});

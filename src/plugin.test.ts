@@ -71,3 +71,27 @@ test("Oxlint resolves type import-equals with the types condition", (t) => {
   const r = oxlint(root);
   assert.deepEqual(r.rows, [], r.stdout);
 });
+test("Oxlint reports a layer overlap as a policy error", (t) => {
+  const root = project(t, {
+    "colint.config.json":
+      '{"layers":{"ui":["src/**"],"core":["src/a.ts"]},"layerImports":{"ui":["core"],"core":[]}}',
+    "src/a.ts": "",
+    ".oxlintrc.json": rc,
+  });
+  const r = oxlint(root);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.equal(r.rows.length, 1, r.stdout);
+  assert.match(r.rows[0].message, /\[policy\] Conflicting groups/);
+});
+test("Oxlint resolves static imports of CommonJS sources with the require condition", (t) => {
+  const root = project(t, {
+    "package.json": '{"name":"root","dependencies":{"kit":"*"}}',
+    "src/a.cts": 'import { x } from "kit"',
+    "packages/kit/package.json":
+      '{"name":"kit","exports":{".":{"require":"./run.cjs"}}}',
+    "packages/kit/run.cjs": "",
+    ".oxlintrc.json": rc,
+  });
+  const r = oxlint(root);
+  assert.deepEqual(r.rows, [], r.stdout);
+});

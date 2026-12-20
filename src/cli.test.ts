@@ -176,7 +176,7 @@ test("a TypeScript policy reloads with the files that it imports", async (t) => 
   writeFileSync(root + "/policy/rules.ts", "export const = 1");
   assert.throws(() => loadPolicy(root, policy), /Cannot load policy/);
 });
-test("the staged check uses the committed tree and rejects unsupported states", (t) => {
+test("the staged check uses the committed tree, rejects a subfolder root and accepts source symlinks", (t) => {
   const { mkdirSync, symlinkSync, existsSync } = require("node:fs");
   const { tmpdir } = require("node:os");
   const root = project(t, {
@@ -201,6 +201,148 @@ test("the staged check uses the committed tree and rejects unsupported states", 
   symlinkSync("lib.ts", root + "/link.ts");
   git("add", "link.ts");
   const link = run(root, "check", "--staged");
-  assert.equal(link.status, 2);
-  assert.match(link.err, /symlink link.ts/);
+  assert.equal(link.status, 0, link.err + link.out);
+});
+test("the staged check reads the staged policy through an absolute symlink", (t) => {
+  const { symlinkSync, writeFileSync } = require("node:fs");
+  const root = project(t, {
+    "start.ts": "",
+    "policy.json": '{"entrypoints":["start.ts"]}',
+  });
+  symlinkSync(root + "/policy.json", root + "/colint.config.json");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+  git("init", "-q");
+  git("add", ".");
+  writeFileSync(root + "/policy.json", '{"unknown":1}');
+  const r = run(root, "check", "--staged");
+  assert.equal(r.status, 0, r.err + r.out);
+});
+test("display filters and cursors do not change the result or the status", (t) => {
+  const root = project(t, {
+    "colint.config.ts":
+      'console.log("policy log"); export default {entrypoints:["a.ts"]}',
+    "a.ts": 'import "./missing"',
+    "b.ts": 'import "./missing"',
+  });
+  const all = JSON.parse(run(root, "check", "--json").out);
+  assert.equal(all.total, 3);
+  const hidden = run(root, "check", "--rule", "cycle", "--json");
+  assert.equal(hidden.status, 1, hidden.err);
+  assert.equal(JSON.parse(hidden.out).matching, 0);
+  const id = all.findings[0].id;
+  const one = run(root, "explain", id, "--cursor", "1", "--json");
+  assert.equal(one.status, 0, one.err);
+  assert.deepEqual(
+    JSON.parse(one.out).findings.map((f: { id: string }) => f.id),
+    [id],
+  );
+  const moved = project(t, {
+    "colint.config.json": '{"entrypoints":["a/x.ts"]}',
+    "a/x.ts": 'import "../b/y.ts"',
+    "b/y.ts": "",
+  });
+  const plan = run(moved, "plan", "--json");
+  assert.equal(plan.status, 1, plan.err);
+  assert.equal(JSON.parse(plan.out).remaining, 0);
+});
+test(
+  "watch stops when it cannot write the first report",
+  { timeout: 7000 },
+  (t) => {
+    const { mkdtempSync } = require("node:fs");
+    const { tmpdir } = require("node:os");
+    const root = project(t, { "a.ts": "" });
+    const dir = mkdtempSync(tmpdir() + "/colint-out-");
+    t.after(() => require("node:fs").rmSync(dir, { recursive: true }));
+    writeFileSync(dir + "/file", "");
+    const r = spawnSync(
+      process.execPath,
+      [cli, "watch", "--out", dir + "/file"],
+      { cwd: root, encoding: "utf8", timeout: 5000 },
+    );
+    assert.equal(r.signal, null);
+    assert.equal(r.status, 2, r.stderr);
+  },
+);
+test("a source symlink in a Git inventory is not an orphan", (t) => {
+  const { symlinkSync } = require("node:fs");
+  const root = project(t, {
+    "colint.config.json": '{"entrypoints":["start.ts"]}',
+    "start.ts": 'import "./lib.ts"',
+    "lib.ts": "",
+  });
+  symlinkSync("lib.ts", root + "/link.ts");
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+  const r = run(root, "check", "--json");
+  assert.equal(r.status, 0, r.err + r.out);
+});
+test(
+  "watch reloads a policy helper outside the project",
+  { timeout: 7000 },
+  async (t) => {
+    const { spawn } = await import("node:child_process");
+    const { createInterface } = await import("node:readline");
+    const { mkdtempSync, rmSync } = require("node:fs");
+    const { tmpdir } = require("node:os");
+    const outside = mkdtempSync(tmpdir() + "/colint-helper-");
+    t.after(() => rmSync(outside, { recursive: true }));
+    writeFileSync(
+      outside + "/rules.ts",
+      'export const rules = {orphan:"off",unresolved:"off"}',
+    );
+    const root = project(t, {
+      "a.ts": "",
+      "b.ts": "",
+      "colint.config.ts":
+        'import {rules} from "' +
+        outside +
+        '/rules.ts"; export default {entrypoints:["a.ts"], rules}',
+    });
+    const child = spawn(
+      process.execPath,
+      [cli, "watch", "--json", "--out", outside + "/out"],
+      { cwd: root },
+    );
+    t.after(() => {
+      child.kill();
+    });
+    const lines = createInterface({ input: child.stdout })[
+      Symbol.asyncIterator
+    ]();
+    assert.equal(JSON.parse((await lines.next()).value!).total, 0);
+    writeFileSync(
+      outside + "/rules.ts",
+      'export const rules = {unresolved:"off"}',
+    );
+    assert.equal(JSON.parse((await lines.next()).value!).total, 1);
+  },
+);
+test("the CLI reads the root, policy and report folder from options", (t) => {
+  const { mkdtempSync, rmSync } = require("node:fs");
+  const { tmpdir } = require("node:os");
+  const root = project(t, {
+    "a.ts": "",
+    "b.ts": "",
+    "policies/strict.json": '{"entrypoints":["a.ts"]}',
+  });
+  const cwd = mkdtempSync(tmpdir() + "/colint-cwd-");
+  t.after(() => rmSync(cwd, { recursive: true }));
+  const config = require("node:path").relative(
+    cwd,
+    root + "/policies/strict.json",
+  );
+  const opts = ["--root", root, "--config", config, "--out", "reports"];
+  const r = run(cwd, "check", ...opts, "--json");
+  assert.equal(r.status, 1, r.err);
+  const { findings } = JSON.parse(r.out);
+  assert.deepEqual(
+    findings.map((f: { file: string }) => f.file),
+    ["b.ts"],
+  );
+  const saved = JSON.parse(readFileSync(cwd + "/reports/report.json", "utf8"));
+  assert.equal(saved.root, root);
+  const list = run(cwd, "list", ...opts, "--json");
+  assert.equal(JSON.parse(list.out).findings[0].id, findings[0].id);
+  assert.equal(run(cwd, "explain", findings[0].id, ...opts).status, 0);
 });

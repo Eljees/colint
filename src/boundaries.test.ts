@@ -289,3 +289,75 @@ test("a named forward chain that returns to a file under another name is traced"
     [["re-export", "src/page.ts", "src/core/hidden/x.ts"]],
   );
 });
+test("a cycle exception for one edge keeps the other cycle in the report", (t) => {
+  const root = project(t, {
+    "src/a.ts": 'import "./b.ts";import "./c.ts"',
+    "src/b.ts": 'import "./c.ts"',
+    "src/c.ts": 'import "./a.ts"',
+  });
+  const r = check(root, {
+    entrypoints: ["src/a.ts"],
+    exceptions: [
+      { rule: "cycle", from: "src/a.ts", to: "src/b.ts", reason: "Known." },
+    ],
+  });
+  assert.equal(r.findings.filter((f) => f.rule === "cycle").length, 1);
+});
+test("an exception for one forwarded hop still reports the next private hop", (t) => {
+  const root = project(t, {
+    "src/main.ts": 'import {x} from "./barrel.ts"',
+    "src/barrel.ts": 'export {x} from "./middle.ts"',
+    "src/middle.ts": 'export {x} from "./secret.ts"',
+    "src/secret.ts": "export const x = 1",
+  });
+  const r = check(root, {
+    entrypoints: ["src/main.ts"],
+    layers: {
+      ui: ["src/main.ts"],
+      api: ["src/barrel.ts"],
+      core: ["src/middle.ts", "src/secret.ts"],
+    },
+    layerImports: { ui: ["api"], api: ["core"], core: [] },
+    exceptions: [
+      {
+        rule: "re-export",
+        from: "src/main.ts",
+        to: "src/middle.ts",
+        reason: "Known.",
+      },
+    ],
+  });
+  assert.deepEqual(
+    r.findings.map((f) => [f.rule, f.file, f.target]),
+    [["re-export", "src/main.ts", "src/secret.ts"]],
+  );
+});
+test("a TypeScript path to a missing target does not fall back to a workspace or a package", (t) => {
+  const root = project(t, {
+    "tsconfig.json":
+      '{"compilerOptions":{"paths":{"kit":["./missing/kit"],"lib/*/x":["./missing/*"],"*":["./types/*"]}}}',
+    "apps/web/package.json": '{"name":"web","dependencies":{"kit":"*"}}',
+    "apps/web/main.ts": 'import "kit"\nimport "lib/a/x"\nimport "fs"',
+    "packages/kit/package.json": '{"name":"kit","exports":{".":"./index.ts"}}',
+    "packages/kit/index.ts": "",
+  });
+  const r = check(root, { entrypoints: ["apps/web/main.ts"] });
+  assert.deepEqual(
+    r.findings.filter((f) => f.rule === "unresolved").map((f) => f.target),
+    ["kit", "lib/a/x"],
+  );
+});
+test("TypeScript paths from a referenced project apply to its files", (t) => {
+  const root = project(t, {
+    "tsconfig.json":
+      '{"files":[],"references":[{"path":"./tsconfig.app.json"}]}',
+    "tsconfig.app.json":
+      '{"compilerOptions":{"paths":{"@app/*":["./src/*"]}},"include":["src"]}',
+    "src/main.ts": 'import "@app/missing"',
+  });
+  const r = check(root, { entrypoints: ["src/main.ts"] });
+  assert.deepEqual(
+    r.findings.map((f) => [f.rule, f.target]),
+    [["unresolved", "@app/missing"]],
+  );
+});

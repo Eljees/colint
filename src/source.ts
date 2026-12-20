@@ -11,8 +11,16 @@ export type Request = {
 };
 export type ParseError = { message: string; line: number; column: number };
 export type Parsed = { requests: Request[]; errors: ParseError[] };
-export function literal(n: any): string | undefined {
-  if (n?.type === "ParenthesizedExpression") return literal(n.expression);
+const erased = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+  "TSNonNullExpression",
+]);
+const bare = (n: any): any => (erased.has(n?.type) ? bare(n.expression) : n);
+export function literal(node: any): string | undefined {
+  const n = bare(node);
   if (n?.type === "Literal" && typeof n.value === "string") return n.value;
   if (n?.type === "TemplateLiteral" && !n.expressions.length)
     return n.quasis[0].value.cooked;
@@ -23,10 +31,11 @@ export function literal(n: any): string | undefined {
   }
 }
 export function callArgument(n: any) {
-  const c = n.callee;
+  const c = bare(n.callee);
   if (
     c?.name === "require" ||
-    (c?.object?.name === "require" && c.property?.name === "resolve")
+    (bare(c?.object)?.name === "require" &&
+      (c.computed ? literal(c.property) : c.property?.name) === "resolve")
   )
     return n.arguments[0];
 }
@@ -56,6 +65,8 @@ export function parse(file: string, source: string): Parsed {
     offsets.set(start, r);
     return r;
   }
+  // TypeScript emits require calls for static imports in CommonJS sources.
+  const commonjs = /\.c[jt]sx?$/.test(file);
   for (const item of p.module.staticImports) {
     const r = add(item.moduleRequest.start, item.moduleRequest.value);
     r.names = item.entries.map(
@@ -65,6 +76,7 @@ export function parse(file: string, source: string): Parsed {
     );
     if (item.entries.length && item.entries.every((e) => e.isType))
       r.typeOnly = true;
+    if (commonjs) r.require = true;
   }
   for (const item of p.module.staticExports)
     for (const e of item.entries) {
@@ -73,26 +85,31 @@ export function parse(file: string, source: string): Parsed {
       const r = add(e.moduleRequest.start, e.moduleRequest.value);
       if (first && e.isType) r.typeOnly = true;
       if (!e.isType) delete r.typeOnly;
+      if (commonjs) r.require = true;
       const original = e.importName.name ?? "*";
       (r.forward ??= Object.create(null))[e.exportName.name ?? "*"] = original;
       if (!r.names?.includes(original)) (r.names ??= []).push(original);
     }
+  // Empty import and export lists have no module record entries.
+  for (const n of p.program.body as any[]) {
+    if (n.type === "ImportDeclaration" && n.importKind === "type")
+      offsets.get(n.source.start)!.typeOnly = true;
+    if (
+      n.type === "ExportNamedDeclaration" &&
+      n.source &&
+      !offsets.has(n.source.start)
+    ) {
+      const r = add(n.source.start, literal(n.source));
+      if (n.exportKind === "type") r.typeOnly = true;
+      if (commonjs) r.require = true;
+    }
+  }
   if (
     p.module.dynamicImports.length ||
-    /\brequire\b|\bimport\s*(?:\(|\/)|\bexport\s*(?:type\s*)?\{\s*\}/.test(
-      source,
-    )
+    /\brequire\b|\bimport\s*(?:\(|\/)/.test(source)
   ) {
     function visit(n: any) {
       if (!n || typeof n !== "object") return;
-      if (
-        n.type === "ExportNamedDeclaration" &&
-        n.source &&
-        !offsets.has(n.source.start)
-      ) {
-        const r = add(n.source.start, literal(n.source));
-        if (n.exportKind === "type") r.typeOnly = true;
-      }
       if (
         n.type === "TSImportEqualsDeclaration" &&
         n.moduleReference?.type === "TSExternalModuleReference"

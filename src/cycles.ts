@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import type { Edge, Project } from "./project.ts";
-export function cycles(p: Project, edges: Edge[], workspace: boolean) {
+export function cycles(
+  p: Project,
+  edges: Edge[],
+  workspace: boolean,
+  exempt: (from: string, to: string) => boolean = () => false,
+) {
   const adj = new Map<string, Set<string>>();
   function add(a: string, b: string) {
     let set = adj.get(a);
@@ -24,6 +29,14 @@ export function cycles(p: Project, edges: Edge[], workspace: boolean) {
     if (!workspace && e.to) add(e.from, e.to);
     if (workspace && e.workspace && p.owner(e.from) !== e.workspace)
       add(p.owner(e.from).dir, e.workspace.dir);
+  }
+  // A witness that crosses an excepted edge hides other cycles in the same
+  // component, so excepted edges leave the graph before the witness search.
+  for (const component of components(adj)) {
+    const set = new Set(component);
+    for (const a of component)
+      for (const b of [...(adj.get(a) ?? [])])
+        if (set.has(b) && exempt(a, b)) adj.get(a)!.delete(b);
   }
   const found: string[][] = [];
   const visited = new Set<string>();
@@ -62,18 +75,23 @@ export function cycles(p: Project, edges: Edge[], workspace: boolean) {
 }
 
 export function cyclic(edges: Edge[]) {
-  const adj = new Map<string, string[]>();
+  const adj = new Map<string, Set<string>>();
   for (const e of edges)
     if (e.to) {
-      let list = adj.get(e.from);
-      if (!list) adj.set(e.from, (list = []));
-      list.push(e.to);
+      let set = adj.get(e.from);
+      if (!set) adj.set(e.from, (set = new Set()));
+      set.add(e.to);
     }
+  return new Set(components(adj).flat());
+}
+
+function components(graph: Map<string, Set<string>>) {
+  const adj = new Map([...graph].map(([k, v]) => [k, [...v]]));
   const index = new Map<string, number>(),
     low = new Map<string, number>(),
     onStack = new Set<string>(),
     stack: string[] = [],
-    members = new Set<string>();
+    found: string[][] = [];
   for (const start of adj.keys()) {
     if (index.has(start)) continue;
     const work: { at: string; next: number }[] = [];
@@ -108,9 +126,8 @@ export function cyclic(edges: Edge[]) {
         onStack.delete(v);
         component.push(v);
       } while (v !== top.at);
-      if (component.length > 1 || out.includes(top.at))
-        for (const c of component) members.add(c);
+      if (component.length > 1 || out.includes(top.at)) found.push(component);
     }
   }
-  return members;
+  return found;
 }

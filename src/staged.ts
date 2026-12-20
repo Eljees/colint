@@ -8,8 +8,7 @@ import {
   readdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, relative } from "node:path";
-import { isSource } from "./project.ts";
+import { dirname, join, resolve, relative, isAbsolute } from "node:path";
 function alive(pid: number) {
   try {
     process.kill(pid, 0);
@@ -56,11 +55,8 @@ export function staged<T>(
       if (!row) continue;
       const [mode, , sha] = row.slice(0, row.indexOf("\t")).split(" ");
       const path = row.slice(row.indexOf("\t") + 1);
-      if (mode === "120000") {
-        if (isSource(path))
-          throw Error("Unsupported staged source symlink " + path);
-        links.push([path, sha]);
-      } else if (mode.startsWith("100")) names.push(path);
+      if (mode === "120000") links.push([path, sha]);
+      else if (mode.startsWith("100")) names.push(path);
     }
     if (names.length)
       execFileSync(
@@ -76,12 +72,27 @@ export function staged<T>(
       );
     for (const [path, sha] of links) {
       const target = execFileSync("git", ["cat-file", "blob", sha], opts);
+      // A link into the repository must read the staged copy, and a relative
+      // link out of it must still reach the same file from the snapshot.
+      const original = resolve(root, dirname(path), target),
+        outside = relative(root, original).startsWith("..");
       mkdirSync(dirname(join(dir, path)), { recursive: true });
-      symlinkSync(target, join(dir, path));
+      symlinkSync(
+        outside
+          ? isAbsolute(target)
+            ? target
+            : original
+          : isAbsolute(target)
+            ? join(dir, relative(root, original))
+            : target,
+        join(dir, path),
+      );
     }
     const packages = new Set([
       ".",
-      ...names.filter((f) => f.endsWith("/package.json")).map(dirname),
+      ...[...names, ...links.map(([path]) => path)]
+        .filter((f) => f.endsWith("/package.json"))
+        .map(dirname),
     ]);
     for (const workspace of packages) {
       const deps = join(workspace, "node_modules");

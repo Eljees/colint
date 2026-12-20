@@ -44,7 +44,7 @@ export class Session {
     this.policy = new Set(
       (policyFiles ?? []).map((f) => relative(this.p.root, resolve(f))),
     );
-    for (const file of this.p.files) this.read(file);
+    for (const file of this.p.files) this.commit(file, this.read(file));
   }
   private read(file: string, force = false) {
     const path = resolve(this.p.root, file);
@@ -56,23 +56,28 @@ export class Session {
       entry = { key, item: parse(file, readFileSync(path, "utf8")) };
       this.cache.set(file, entry);
     }
-    for (const error of entry.item.errors)
+    return {
+      errors: entry.item.errors,
+      edges: entry.item.requests.map((r) => this.p.edge(file, r)),
+    };
+  }
+  private commit(file: string, read: ReturnType<Session["read"]>) {
+    for (const error of read.errors)
       this.issues.push({ rule: "parse", file, ...error });
-    this.sources.set(
-      file,
-      entry.item.requests.map((r) => this.p.edge(file, r)),
-    );
+    this.sources.set(file, read.edges);
   }
   update(paths: string[]) {
-    const files = new Set(paths);
-    this.issues = this.issues.filter((x) => !files.has(x.file));
-    for (const file of files) {
+    const files = [...new Set(paths)];
+    for (const file of files)
       if (!this.sources.has(file) || this.policy.has(file))
         throw Error(
           "Start a new session when the file inventory or configuration changes.",
         );
-      this.read(file, true);
-    }
+    // A failed read must leave the session as it was, so the batch commits only after all reads.
+    const reads = files.map((file) => [file, this.read(file, true)] as const);
+    const changed = new Set(files);
+    this.issues = this.issues.filter((x) => !changed.has(x.file));
+    for (const [file, read] of reads) this.commit(file, read);
     return this.check();
   }
   check() {
@@ -143,10 +148,14 @@ export class Session {
       return false;
     };
     const reverse = new Map<string, string>();
+    // Exceptions and disabled rules hide diagnostics, not the missing graph
+    // information, so hazards come from the raw graph and parse issues.
     const suspect = new Set([
       ...cyclic(edges),
+      ...edges.filter((e) => !e.external && !e.to).map((e) => e.from),
+      ...this.issues.map((x) => x.file),
       ...before.findings
-        .filter((f) => ["parse", "unresolved", "re-export"].includes(f.rule))
+        .filter((f) => f.rule === "re-export")
         .map((f) => f.file),
     ]);
     for (; rounds < 64; rounds++) {
@@ -232,7 +241,7 @@ export class Session {
       if (
         !e.spec.startsWith(".") &&
         target === e.to &&
-        (source === e.from || p.named.has(packageName(e.spec)))
+        (source === e.from || (!e.mapped && p.named.has(packageName(e.spec))))
       )
         continue;
       updates.push({

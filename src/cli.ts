@@ -128,6 +128,7 @@ async function main() {
     return lines;
   }
   function show(result: Report, info: Record<string, unknown> = {}) {
+    const start = id ? 0 : cursor;
     const filtered = result.findings.filter(
       (f) =>
         (!o.rule || f.rule === o.rule) &&
@@ -149,10 +150,7 @@ async function main() {
       report,
     };
     let used = Buffer.byteLength(JSON.stringify(meta)) + 320;
-    for (const f of filtered.slice(
-      cursor,
-      o.all ? undefined : cursor + limit,
-    )) {
+    for (const f of filtered.slice(start, o.all ? undefined : start + limit)) {
       const cost =
         Buffer.byteLength(o.json ? JSON.stringify(f) : render(f).join("\n")) +
         2;
@@ -174,7 +172,7 @@ async function main() {
       page.push(f);
     }
     const next =
-      cursor + page.length < filtered.length ? cursor + page.length : null;
+      start + page.length < filtered.length ? start + page.length : null;
     if (o.json) {
       console.log(JSON.stringify({ ...meta, findings: page, next }));
       return;
@@ -260,10 +258,22 @@ async function main() {
       throw Error(
         "Use a report folder outside the project path for watch mode.",
       );
-    let policy = loadPolicy(root, o.config);
-    const outsideRoot = () =>
-      policy.files.filter((f) => relative(root, f).startsWith("../"));
-    const watched = new Set(outsideRoot());
+    const watched = new Set<string>();
+    // Policy helpers and TypeScript configurations can sit in excluded
+    // directories or outside the root; explicit targets keep them watched.
+    const follow = (files: string[] = []) => {
+      const added = files.filter((f) => !watched.has(f));
+      for (const f of added) watched.add(f);
+      if (added.length) watcher.add(added);
+    };
+    let policy: ReturnType<typeof loadPolicy> | undefined;
+    try {
+      policy = loadPolicy(root, o.config);
+    } catch (err: any) {
+      for (const f of err?.files ?? []) watched.add(f);
+      throw err;
+    }
+    for (const f of policy.files) watched.add(f);
     const watcher = watch([root, ...watched], {
       ignoreInitial: true,
       ignored: (path) =>
@@ -297,8 +307,20 @@ async function main() {
     }
     watcher.on("error", fail);
     let current: Session;
-    try {
+    const start = () => {
+      try {
+        policy = loadPolicy(root, o.config);
+      } finally {
+        follow(policy?.files);
+      }
       current = session(root, policy);
+      follow([...current.p.configs]);
+    };
+    // The initial scan can take long; a policy edit during it has no event,
+    // so the policy loads again once the watcher is ready.
+    try {
+      start();
+      publish(current!.check());
     } catch (err) {
       await watcher.close();
       throw err;
@@ -318,15 +340,12 @@ async function main() {
       timer = setTimeout(() => {
         try {
           if (rebuild) {
-            policy = loadPolicy(root, o.config);
-            current = session(root, policy);
-            const added = outsideRoot().filter((f) => !watched.has(f));
-            for (const f of added) watched.add(f);
-            if (added.length) watcher.add(added);
+            start();
             publish(current.check());
           } else publish(current.update([...edits]));
           rebuild = false;
-        } catch (err) {
+        } catch (err: any) {
+          follow(err?.files);
           console.error(String(err).slice(0, 2000));
           rebuild = true;
           process.exitCode = 2;
@@ -334,7 +353,6 @@ async function main() {
         edits.clear();
       }, 35);
     });
-    publish(current.check());
     return;
   }
   const s = session(root);

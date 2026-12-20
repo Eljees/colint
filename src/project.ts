@@ -1,9 +1,14 @@
-import { readdirSync, readFileSync, existsSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  existsSync,
+  lstatSync,
+  statSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve } from "node:path";
-import { createRequire } from "node:module";
+import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
-import { parse as jsonc } from "jsonc-parser";
 import { exports as exported } from "resolve.exports";
 import { matches, settingsFor, validate, type Config } from "./config.ts";
 import { inside } from "./visibility.ts";
@@ -20,6 +25,10 @@ export const skip = new Set([
   ".output",
   ".next",
 ]);
+// The resolver follows symlinks, so a source symlink would be a second node
+// for one module. Other symlinks, such as manifests, stay in the inventory.
+const link = (root: string, f: string) =>
+  isSource(f) && lstatSync(join(root, f)).isSymbolicLink();
 export function inventory(root: string, ignore: string[]) {
   let paths: string[] = [];
   if (existsSync(join(root, ".git"))) {
@@ -33,7 +42,8 @@ export function inventory(root: string, ignore: string[]) {
         (f) =>
           !!f &&
           !f.split("/").some((s) => skip.has(s)) &&
-          existsSync(join(root, f)),
+          existsSync(join(root, f)) &&
+          !link(root, f),
       );
   } else {
     function walk(dir: string) {
@@ -42,6 +52,13 @@ export function inventory(root: string, ignore: string[]) {
         const path = join(dir, e.name);
         if (e.isDirectory()) walk(path);
         else if (e.isFile()) paths.push(path);
+        else if (
+          e.isSymbolicLink() &&
+          !isSource(path) &&
+          existsSync(join(root, path)) &&
+          statSync(join(root, path)).isFile()
+        )
+          paths.push(path);
       }
     }
     walk(".");
@@ -70,6 +87,8 @@ export type Edge = Request & {
   workspace?: Workspace;
   public?: boolean;
   external?: boolean;
+  /** The specifier matched an alias or TypeScript path of the importing file. */
+  mapped?: boolean;
 };
 export const packageName = (spec: string) =>
   spec
@@ -90,33 +109,16 @@ function targets(value: unknown): string[] {
     ? Object.values(value).flatMap(targets)
     : [];
 }
-function pathKeys(file: string, depth = 0): string[] {
-  if (depth > 16) return [];
-  let ts: any;
-  try {
-    ts = jsonc(readFileSync(file, "utf8"));
-  } catch {
-    return [];
-  }
-  if (ts?.compilerOptions?.paths) return Object.keys(ts.compilerOptions.paths);
-  const parents = [ts?.extends ?? []].flat().reverse();
-  for (const parent of parents) {
-    if (typeof parent !== "string") continue;
-    let path: string | undefined;
-    if (parent.startsWith(".") || parent.startsWith("/")) {
-      path = resolve(dirname(file), parent);
-      if (!existsSync(path) && existsSync(path + ".json")) path += ".json";
-    } else
-      for (const name of [parent, parent + "/tsconfig.json"])
-        try {
-          path = createRequire(file).resolve(name);
-          break;
-        } catch {}
-    if (!path || !existsSync(path)) continue;
-    const keys = pathKeys(path, depth + 1);
-    if (keys.length) return keys;
-  }
-  return [];
+function wildcard(key: string, spec: string) {
+  const star = key.indexOf("*");
+  if (star < 0) return key === spec;
+  const head = key.slice(0, star),
+    tail = key.slice(star + 1);
+  return (
+    spec.length >= head.length + tail.length &&
+    spec.startsWith(head) &&
+    spec.endsWith(tail)
+  );
 }
 export class Project {
   root: string;
@@ -131,6 +133,8 @@ export class Project {
   private resolvers = new Map<string, ResolverFactory>();
   private owners = new Map<string, Workspace>();
   private localAliases = new Map<string, string[]>();
+  /** Absolute paths of the TypeScript configurations that the resolver read. */
+  configs = new Set<string>();
   constructor(root: string, config: Config, editor = false) {
     this.root = resolve(root);
     this.cfg = validate(config);
@@ -171,12 +175,11 @@ export class Project {
       )
         this.broad.add(f);
     }
-    if (!editor)
-      for (const f of paths)
-        if (isSource(f)) {
-          group(f, this.cfg.layers);
-          if (!this.generated(f)) this.files.push(f);
-        }
+    for (const f of paths)
+      if (isSource(f)) {
+        group(f, this.cfg.layers);
+        if (!editor && !this.generated(f)) this.files.push(f);
+      }
   }
   settings(file: string) {
     let s = this.options.get(file);
@@ -216,9 +219,9 @@ export class Project {
     this.owners.set(f, ws);
     return ws;
   }
-  private resolver(file: string, require = false) {
+  private resolver(file: string, require = false, types = false) {
     const aliases = this.settings(file).aliases,
-      key = JSON.stringify([aliases, require]);
+      key = JSON.stringify([aliases, require, types]);
     let r = this.resolvers.get(key);
     if (!r) {
       r = new ResolverFactory({
@@ -241,7 +244,12 @@ export class Project {
           ".cjs": [".cts", ".cjs"],
           ".jsx": [".tsx", ".jsx"],
         },
-        conditionNames: ["node", require ? "require" : "import", "default"],
+        conditionNames: [
+          ...(types ? ["types"] : []),
+          "node",
+          require ? "require" : "import",
+          "default",
+        ],
         alias: Object.fromEntries(
           Object.entries(aliases).map(([k, v]) => [k, [resolve(this.root, v)]]),
         ),
@@ -251,28 +259,23 @@ export class Project {
     return r;
   }
   private alias(from: string, spec: string) {
-    const dir = dirname(from);
-    let keys = this.localAliases.get(dir);
+    let keys = this.localAliases.get(from);
     if (!keys) {
-      keys = [];
-      let d = dir;
-      while (true) {
-        const path = join(this.root, d, "tsconfig.json");
-        if (existsSync(path)) {
-          keys = pathKeys(path);
-          break;
-        }
-        if (d === ".") break;
-        d = dirname(d);
-      }
-      this.localAliases.set(dir, keys);
+      // The resolver selects the configuration by file membership, project
+      // references and jsconfig files, so alias keys must come from its choice.
+      const found = this.resolver(from).findTsconfigSync(
+        resolve(this.root, from),
+      );
+      for (const f of found?.tsconfigFilePaths ?? []) this.configs.add(f);
+      keys = Object.keys(found?.tsconfig.compilerOptions.paths ?? {});
+      this.localAliases.set(from, keys);
     }
     return (
-      keys.some((k) =>
-        k.endsWith("*") ? spec.startsWith(k.slice(0, -1)) : k === spec,
-      ) ||
-      Object.keys(this.settings(from).aliases).some(
-        (k) => spec === k || spec.startsWith(k + "/"),
+      keys.some((k) => wildcard(k, spec)) ||
+      Object.keys(this.settings(from).aliases).some((k) =>
+        k.endsWith("$")
+          ? spec === k.slice(0, -1)
+          : spec === k || spec.startsWith(k + "/"),
       )
     );
   }
@@ -288,7 +291,8 @@ export class Project {
     if (s.startsWith("node:") || matches(s, this.cfg.external))
       return { ...e, external: true };
     const ws = this.named.get(packageName(s));
-    const resolver = this.resolver(from, request.require);
+    const resolver = this.resolver(from, request.require, request.typeOnly);
+    if (this.alias(from, s)) e.mapped = true;
     let path: string | undefined;
     if (ws) {
       e.workspace = ws;
@@ -300,9 +304,10 @@ export class Project {
         })?.[0];
       } catch {}
       e.public = !!target;
-      if (this.alias(from, s))
+      if (e.mapped) {
         path = resolver.resolveFileSync(resolve(this.root, from), s).path;
-      if (!path) {
+        if (!path) return { ...e, public: undefined, workspace: undefined };
+      } else {
         if (!target) return e;
         const dest = join(ws.dir, target);
         if (!inside(dest, ws.dir) || dest.startsWith("../")) return e;
@@ -321,7 +326,7 @@ export class Project {
           !rel &&
           !s.startsWith("#") &&
           !s.startsWith("/") &&
-          !this.alias(from, s)
+          (!e.mapped || isBuiltin(s))
         )
           return { ...e, external: true };
       }
