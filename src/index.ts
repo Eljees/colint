@@ -158,11 +158,12 @@ export class Session {
         .filter((f) => f.rule === "re-export")
         .map((f) => f.file),
     ]);
+    const notes = new Map<string, string>();
     for (; rounds < 64; rounds++) {
       reverse.clear();
       for (const [original, file] of positions) reverse.set(file, original);
       const next = new Map(positions);
-      const candidates = new Map<string, string[]>();
+      const candidates = new Map<string, { id: string; note?: string }[]>();
       for (const finding of after.findings) {
         const to = finding.destination,
           from = finding.file,
@@ -188,15 +189,19 @@ export class Session {
           continue;
         }
         if (!candidates.has(to)) candidates.set(to, []);
-        candidates.get(to)!.push(id);
+        candidates.get(to)!.push({ id, note: finding.note });
       }
       let changed = false;
       for (const [to, ids] of candidates) {
         if (ids.length !== 1) {
-          risks.add("Collision at " + to + " for " + ids.join(", "));
+          risks.add(
+            "Collision at " + to + " for " + ids.map((c) => c.id).join(", "),
+          );
           continue;
         }
-        next.set(ids[0], to);
+        next.set(ids[0].id, to);
+        if (ids[0].note) notes.set(ids[0].id, ids[0].note);
+        else notes.delete(ids[0].id);
         changed = true;
       }
       if (!changed) {
@@ -225,7 +230,10 @@ export class Session {
       risks.add("Simulation did not converge. Review the last proposed tree.");
     const moves = [...positions]
       .filter(([from, to]) => from !== to)
-      .map(([from, to]) => ({ from, to }));
+      .map(([from, to]) => {
+        const note = notes.get(from);
+        return note ? { from, to, note } : { from, to };
+      });
     const updates = [];
     for (const e of edges) {
       const source = positions.get(e.from)!,
