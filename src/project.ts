@@ -14,6 +14,12 @@ import { matches, settingsFor, validate, type Config } from "./config.ts";
 import { inside } from "./visibility.ts";
 import type { Request } from "./source.ts";
 import { routeTree, ignored, segments, type RouteTree } from "./routes.ts";
+/** The prefixed folder that the consumer routes use in a directory, and whether
+ * the file is the only module of its proposed folder. */
+export type Naming = {
+  used: (dir: string) => string | undefined;
+  alone?: boolean;
+};
 export const isSource = (f: string) => /\.[mc]?[jt]sx?$/.test(f);
 export const skip = new Set([
   "node_modules",
@@ -211,7 +217,7 @@ export class Project {
   }
   // The router reads each unprefixed path in a route tree as a route, so a
   // module beside a route needs a prefixed folder.
-  places(file: string, dir: string, names: string[]) {
+  places(file: string, dir: string, names: string[], naming?: Naming) {
     const base = basename(file);
     return [join(dir, base), ...names.map((n) => join(dir, n, base))].flatMap(
       (path) => {
@@ -219,27 +225,45 @@ export class Project {
         if (!tree) return [path];
         const parent = dirname(path);
         const folder =
-          parent === dir ? this.folder(file, names) : basename(parent);
+          parent === dir
+            ? this.folder(file, dir, names, naming).name
+            : basename(parent);
         const moved = join(dir, tree.prefix + folder, base);
         return this.route(moved) ? [] : [moved];
       },
     );
   }
-  // Keeping the current feature folder keeps related modules together.
-  private folder(file: string, names: string[]) {
+  /** The prefixed folder that a file gets beside the routes in a directory. */
+  folder(file: string, dir: string, names: string[], naming?: Naming) {
+    const feature = this.feature(file, dir, names),
+      used = naming?.used(dir);
+    if (used && (naming?.alone || !feature))
+      return { name: used, from: "route" as const };
+    if (feature) return { name: feature, from: "feature" as const };
+    return {
+      name: basename(file).replace(/\..*$/, "") || basename(file),
+      from: "file" as const,
+    };
+  }
+  // Keeping the current feature folder keeps related modules together. A
+  // folder that contains the destination, such as src, or a shared folder
+  // tells nothing about the module.
+  private feature(file: string, dir: string, names: string[]) {
     const own = this.tree(file);
     const strip = (name: string) =>
       own && name.startsWith(own.prefix) ? name.slice(own.prefix.length) : name;
-    const usable = (name: string) => !!name && !names.includes(name);
-    if (own)
-      for (const s of segments(dirname(file), own))
-        if (s.startsWith(own.prefix) && usable(strip(s))) return strip(s);
-    const parent = dirname(file);
-    if (parent !== "." && parent !== this.owner(file).dir) {
-      const name = strip(basename(parent));
-      if (usable(name)) return name;
+    const usable = (folder: string, name: string) =>
+      !!name && !inside(dir, folder) && !names.includes(name);
+    if (own) {
+      const parts = segments(dirname(file), own);
+      for (const [i, s] of parts.entries()) {
+        const folder = join(own.root, ...parts.slice(0, i + 1));
+        if (s.startsWith(own.prefix) && usable(folder, strip(s)))
+          return strip(s);
+      }
     }
-    return basename(file).replace(/\..*$/, "") || basename(file);
+    for (let d = dirname(file); d !== "." && !inside(dir, d); d = dirname(d))
+      if (usable(d, strip(basename(d)))) return strip(basename(d));
   }
   shared(dir: string, names: string[]) {
     const name = basename(dir),
@@ -252,10 +276,16 @@ export class Project {
     );
   }
   colocation(file: string) {
-    const c = this.settings(file).colocation;
+    const c = this.settings(file).colocation,
+      tree = this.route(file);
     return {
       ...c,
       shared: (dir: string) => this.shared(dir, c.sharedDirectories),
+      own: tree
+        ? (dir: string) =>
+            dirname(dir) === dirname(file) &&
+            basename(dir).startsWith(tree.prefix)
+        : undefined,
     };
   }
   fixed(file: string) {

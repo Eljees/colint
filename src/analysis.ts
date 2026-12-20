@@ -1,9 +1,9 @@
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { cycles } from "./cycles.ts";
 import { createHash } from "node:crypto";
 import { matches, ruleFor, type Rule } from "./config.ts";
-import { type Edge, Project, group } from "./project.ts";
-import { visible, home } from "./visibility.ts";
+import { type Edge, type Naming, Project, group } from "./project.ts";
+import { visible, home, inside } from "./visibility.ts";
 export type Finding = {
   rule: Rule;
   file: string;
@@ -12,6 +12,8 @@ export type Finding = {
   target?: string;
   message: string;
   destination?: string;
+  /** Why the destination is a new folder for this file only. */
+  note?: string;
   consumers?: string[];
   cycle?: string[];
   override?: { index: number; name?: string; files: string[]; rule: Rule };
@@ -212,9 +214,13 @@ export function analyze(
         "Replace the unrestricted wildcard with named or scoped exports.",
     });
   for (const issue of issues) d.add(issue);
+  const outgoing = new Map<string, Set<string>>();
   for (const e of edges) {
     d.edge(e);
     if (!e.to) continue;
+    let targets = outgoing.get(e.from);
+    if (!targets) outgoing.set(e.from, (targets = new Set()));
+    targets.add(e.to);
     if (p.dev(e.from) && !p.dev(e.to)) continue;
     used.add(e.to);
     if (p.owner(e.from) !== p.owner(e.to)) continue;
@@ -222,6 +228,37 @@ export function analyze(
     if (!list) inbound.set(e.to, (list = new Set()));
     list.add(e.from);
   }
+  // The planner moves one level of consumers per round, so a module whose
+  // consumers all move into one folder follows them in a later round and the
+  // folder does not stay with one module.
+  const followed = new Map<string, string>();
+  const follow = (file: string, seen = new Set<string>()): string => {
+    const known = moved.get(file) ?? followed.get(file);
+    if (known) return known;
+    const consumers = [...(inbound.get(file) ?? [])];
+    if (p.fixed(file) || !consumers.length || seen.has(file)) return file;
+    seen.add(file);
+    const dirs = new Set(consumers.map((c) => dirname(follow(c, seen))));
+    const [dir] = dirs;
+    const to =
+      dirs.size === 1 && dir !== dirname(file) && p.tree(dir)
+        ? join(dir, basename(file))
+        : file;
+    followed.set(file, to);
+    return to;
+  };
+  const proposals: {
+    file: string;
+    consumers: string[];
+    names: string[];
+    naming: Naming;
+    move: NonNullable<ReturnType<typeof home>>;
+    place: () => ReturnType<typeof home>;
+  }[] = [];
+  // The folders of the consumer routes include the moves of this round, so a
+  // route folder that the round creates also takes the lone modules.
+  const moved = new Map<string, string>(),
+    rank = new Map<string, number>();
   for (const file of files) {
     if (p.fixed(file)) continue;
     const consumers = [...(inbound.get(file) ?? [])].sort();
@@ -239,21 +276,86 @@ export function analyze(
         ),
       ),
     ];
-    const layout = {
-      places: (dir: string) => p.places(file, dir, names),
-      shared: (dir: string) => p.shared(dir, names),
+    const naming: Naming = {
+      used: (dir: string) =>
+        routeFolder(p, dir, consumers, outgoing, names, moved, rank),
     };
-    const move = home(file, consumers, layout, (c, target) =>
-      visible(c, target, p.colocation(c)),
-    );
-    if (move)
-      d.add({
+    const place = () =>
+      home(
         file,
         consumers,
-        ...move,
-        message:
-          "Place the file in the narrowest scope required by its consumers.",
-      });
+        {
+          places: (dir: string) => p.places(file, dir, names, naming),
+          shared: (dir: string) => p.shared(dir, names),
+        },
+        (c, target) => visible(c, target, p.colocation(c)),
+      );
+    const move = place();
+    if (move) proposals.push({ file, consumers, names, naming, move, place });
+  }
+  for (const x of proposals) moved.set(x.file, x.move.destination);
+  const modules = new Map<string, number>();
+  for (const file of files)
+    for (let d = dirname(follow(file)); d !== "."; d = dirname(d))
+      modules.set(d, (modules.get(d) ?? 0) + 1);
+  // A new folder for one module tells little, so that module joins the
+  // folder of its consumer route when one is visible to all consumers.
+  const alone = (x: (typeof proposals)[number]) => {
+    const folder = dirname(x.move.destination),
+      tree = p.tree(folder);
+    return (
+      !!tree &&
+      modules.get(folder) === 1 &&
+      dirname(x.file) !== folder &&
+      basename(folder).startsWith(tree.prefix) &&
+      !p.shared(folder, x.names)
+    );
+  };
+  // A folder with modules tells more than a new folder, and a feature name
+  // tells more than the name of one file, so the lone modules of one route
+  // all pick the same folder.
+  for (const x of proposals) {
+    const folder = dirname(x.move.destination);
+    rank.set(
+      folder,
+      Math.max(
+        rank.get(folder) ?? 0,
+        !alone(x)
+          ? 2
+          : p.folder(x.file, dirname(folder), x.names).from === "feature"
+            ? 1
+            : 0,
+      ),
+    );
+  }
+  for (const file of files)
+    if (!moved.has(file))
+      for (let d = dirname(file); d !== "."; d = dirname(d)) rank.set(d, 2);
+  const lone = proposals.filter(alone);
+  for (const x of lone) {
+    x.naming.alone = true;
+    x.move = x.place() ?? x.move;
+  }
+  const final = new Map<string, number>();
+  for (const x of proposals)
+    final.set(
+      dirname(x.move.destination),
+      (final.get(dirname(x.move.destination)) ?? 0) + 1,
+    );
+  for (const x of proposals) {
+    const note =
+      lone.includes(x) && final.get(dirname(x.move.destination)) === 1
+        ? explain(p, x.file, x.move.destination, x.names, x.naming)
+        : undefined;
+    d.add({
+      file: x.file,
+      consumers: x.consumers,
+      ...x.move,
+      ...(note && { note }),
+      message:
+        "Place the file in the narrowest scope required by its consumers." +
+        (note ? " " + note : ""),
+    });
   }
   for (const workspace of [false, true])
     for (const c of cycles(p, edges, workspace, (a, b) =>
@@ -306,6 +408,71 @@ export function analyze(
       a.line - b.line ||
       a.id.localeCompare(b.id),
   );
+}
+
+// A module joins the folder that its consumer routes already import the most,
+// so the modules of one route stay in one place.
+function explain(
+  p: Project,
+  file: string,
+  destination: string,
+  names: string[],
+  naming: Naming,
+) {
+  const folder = dirname(destination),
+    dir = dirname(folder),
+    route = naming.used(dir);
+  const reason =
+    route && join(dir, p.tree(dir)!.prefix + route) !== folder
+      ? "its consumers cannot all see the folder " +
+        join(dir, p.tree(dir)!.prefix + route) +
+        " of a consumer route."
+      : "no consumer route in " + dir + " uses another prefixed folder.";
+  const after =
+    p.folder(file, dir, names).from === "feature"
+      ? "the current folder of the file, because "
+      : "the file, because the file has no feature folder and ";
+  return (
+    "The new folder " +
+    folder +
+    " holds only this file. Colint names it after " +
+    after +
+    reason
+  );
+}
+
+function routeFolder(
+  p: Project,
+  dir: string,
+  consumers: string[],
+  outgoing: Map<string, Set<string>>,
+  names: string[],
+  moved: Map<string, string>,
+  rank: Map<string, number>,
+) {
+  const tree = p.tree(dir);
+  if (!tree || dir === ".") return;
+  const counts = new Map<string, number>();
+  for (const c of consumers) {
+    if (dirname(c) !== dir || !p.route(c)) continue;
+    for (const target of outgoing.get(c) ?? []) {
+      const t = moved.get(target) ?? target;
+      if (!inside(t, dir)) continue;
+      const parts = t.slice(dir.length + 1).split("/");
+      if (
+        parts.length > 1 &&
+        parts[0].startsWith(tree.prefix) &&
+        !p.shared(join(dir, parts[0]), names)
+      )
+        counts.set(parts[0], (counts.get(parts[0]) ?? 0) + 1);
+    }
+  }
+  const score = (name: string) => rank.get(join(dir, name)) ?? 2;
+  const best = [...counts].sort(
+    (a, b) =>
+      score(b[0]) - score(a[0]) || b[1] - a[1] || a[0].localeCompare(b[0]),
+  )[0];
+  return best?.[0].slice(tree.prefix.length);
 }
 
 function forwarded(d: Diagnostics, edges: Edge[]) {

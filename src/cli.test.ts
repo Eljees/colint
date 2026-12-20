@@ -444,15 +444,20 @@ test("a target-scoped override is stale when no finding reaches its targets", (t
 });
 test("the plan of a TanStack route tree moves modules into prefixed folders only", (t) => {
   const root = project(t, {
-    "colint.config.json": '{"routes":{"roots":["src/routes"]}}',
-    "src/routes/__root.tsx": "",
+    "colint.config.json":
+      '{"routes":{"roots":["src/routes"]},"colocation":{"descendantImports":"deny"}}',
+    "src/routes/__root.tsx": 'import "../shell/top-bar.tsx"',
     "src/routes/_authed.tsx": "",
-    "src/routes/_authed/billing.tsx": 'import "../../billing/panel.tsx"',
+    "src/routes/_authed/billing.tsx":
+      'import "../../billing/panel.tsx";import "../../format.ts";import "../../shared/total.ts"',
     "src/routes/_authed/settings.tsx": 'import "../../shared/head.ts"',
     "src/routes/index.tsx": 'import "../shared/head.ts"',
     "src/billing/panel.tsx": 'import "./card.tsx"',
     "src/billing/card.tsx": "",
+    "src/format.ts": "",
     "src/shared/head.ts": "",
+    "src/shared/total.ts": "",
+    "src/shell/top-bar.tsx": "",
   });
   const r = run(root, "plan");
   assert.equal(r.status, 1, r.err);
@@ -466,7 +471,14 @@ test("the plan of a TanStack route tree moves modules into prefixed folders only
       from: "src/billing/panel.tsx",
       to: "src/routes/_authed/-billing/panel.tsx",
     },
+    { from: "src/format.ts", to: "src/routes/_authed/-billing/format.ts" },
     { from: "src/shared/head.ts", to: "src/routes/-shared/head.ts" },
+    { from: "src/shared/total.ts", to: "src/routes/_authed/-billing/total.ts" },
+    {
+      from: "src/shell/top-bar.tsx",
+      to: "src/routes/-shell/top-bar.tsx",
+      note: "The new folder src/routes/-shell holds only this file. Colint names it after the current folder of the file, because no consumer route in src/routes uses another prefixed folder.",
+    },
   ]);
   assert.equal(plan.stable, true);
   assert.deepEqual(plan.after.findings, []);

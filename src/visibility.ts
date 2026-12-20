@@ -1,4 +1,4 @@
-import { dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 export const inside = (file: string, dir: string) =>
   dir === "." || file === dir || file.startsWith(dir + "/");
 export function ancestor(a: string, b: string) {
@@ -7,14 +7,25 @@ export function ancestor(a: string, b: string) {
 }
 type Policy = {
   shared: (dir: string) => boolean;
+  /** A folder in the directory of the importing file that belongs to that file. */
+  own?: (dir: string) => boolean;
   ancestorImports?: string;
   descendantImports?: string;
 };
-export function visible(from: string, to: string, policy: Policy) {
+export function visible(from: string, to: string, policy: Policy): boolean {
   const d = dirname(from),
     t = dirname(to);
   if (d === t) return true;
-  if (inside(t, d)) return policy.descendantImports !== "deny";
+  if (inside(t, d)) {
+    if (policy.descendantImports !== "deny") return true;
+    const head = join(d, t.slice(d === "." ? 0 : d.length + 1).split("/")[0]);
+    // The router reads a route and its prefixed folders as one directory, so a
+    // route has the visibility of a module in each of these folders.
+    return (
+      !!policy.own?.(head) &&
+      visible(join(head, basename(from)), to, { ...policy, own: undefined })
+    );
+  }
   if (inside(d, t) && policy.ancestorImports === "allow") return true;
   const common = ancestor(d, t);
   const branch = t.slice(common === "." ? 0 : common.length + 1).split("/")[0];

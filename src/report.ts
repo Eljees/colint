@@ -39,7 +39,7 @@ const finding=f=>[f.rule,f.file+':'+f.line,f.target||f.destination||'',f.message
 const titles=['Rule','Source','Target or proposal','Evidence']
 const views={
  Current:[titles,a.findings,finding],Simulated:[titles,b.findings,finding],
- Moves:[['From','To'],d.moves,m=>[m.from,m.to]],
+ Moves:[['From','To','Note'],d.moves,m=>[m.from,m.to,m.note||'']],
  Imports:[['File','Import','New source','New target'],d.updates,u=>[u.file+':'+u.line,u.spec,u.source,u.target]],
  Risks:[['Review before moving'],d.risks,r=>[r]],
  Tree:[['Current file','Proposed file'],Object.entries(d.tree),t=>t],
