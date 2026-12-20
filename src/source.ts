@@ -121,8 +121,12 @@ export function parse(file: string, source: string): Parsed {
         if (n.importKind === "type") r.typeOnly = true;
       }
       if (n.type === "ImportExpression") add(n.source.start, literal(n.source));
-      if (n.type === "TSImportType")
-        add(n.source.start, literal(n.source)).typeOnly = true;
+      if (n.type === "TSImportType") {
+        const r = add(n.source.start, literal(n.source));
+        r.typeOnly = true;
+        // A type query follows the resolution mode of the file that contains it.
+        if (commonjs) r.require = true;
+      }
       if (n.type === "TSExternalModuleReference")
         add(n.expression.start, literal(n.expression)).require = true;
       if (n.type === "CallExpression") {

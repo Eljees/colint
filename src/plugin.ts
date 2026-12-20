@@ -1,5 +1,6 @@
 import { relative, resolve } from "node:path";
-import { Project } from "./project.ts";
+import { statSync } from "node:fs";
+import { Project, group } from "./project.ts";
 import { loadConfig, matches } from "./config.ts";
 import { literal, callArgument } from "./source.ts";
 import { Diagnostics } from "./analysis.ts";
@@ -10,12 +11,22 @@ let active:
       p?: Project;
       error?: string;
       time: number;
-      reported?: string;
     }
   | undefined;
-function create(context: any) {
+// Oxlint gives no lint batch identity, and the editor lints one document at a
+// time, so each file reports a broken policy; otherwise a later file hides it.
+function policyError(context: any, message: string) {
+  return {
+    Program: (node: any) =>
+      context.report({ node, message: "[policy] " + message.slice(0, 2000) }),
+  };
+}
+function create(context: any): Record<string, (node: any) => void> {
   const { root = ".", config } = context.options[0] ?? {};
   const dir = resolve(context.cwd, root);
+  // A mistyped root would put every file outside it and silently skip all checks.
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+    return policyError(context, "Root " + dir + " is not a directory.");
   const file = relative(dir, context.filename);
   if (file.startsWith("../")) return {};
   const key = JSON.stringify([dir, config]);
@@ -32,36 +43,36 @@ function create(context: any) {
     }
   }
   const state = active;
-  if (!state.p) {
-    // Oxlint runs the rule for each file; one diagnostic is enough to show a broken policy.
-    // The editor lints the same file again after each change, so that file keeps it.
-    if (state.reported && state.reported !== context.filename) return {};
-    return {
-      Program: (node: any) => {
-        if (state.reported && state.reported !== context.filename) return;
-        state.reported = context.filename;
-        context.report({ node, message: "[policy] " + state.error });
-      },
-    };
-  }
+  if (!state.p) return policyError(context, state.error!);
   const p = state.p;
   if (p.generated(file) || matches(file, p.cfg.ignore)) return {};
+  // Editor files and non-source targets are outside the inventory that the project validated.
+  try {
+    group(file, p.cfg.layers);
+  } catch (err) {
+    return policyError(context, (err as Error).message);
+  }
   // TypeScript emits require calls for static imports in CommonJS sources.
   const commonjs = /\.c[jt]sx?$/.test(file);
   function visit(node: any, require = false, typeOnly = false) {
     if (!node) return;
     const value = literal(node);
     const d = new Diagnostics(p);
-    d.edge(
-      p.edge(file, {
-        spec: value ?? "<computed>",
-        dynamic: value === undefined,
-        line: 1,
-        column: 1,
-        require,
-        typeOnly,
-      }),
-    );
+    try {
+      d.edge(
+        p.edge(file, {
+          spec: value ?? "<computed>",
+          dynamic: value === undefined,
+          line: 1,
+          column: 1,
+          require,
+          typeOnly,
+        }),
+      );
+    } catch (err) {
+      context.report({ node, message: "[policy] " + (err as Error).message });
+      return;
+    }
     for (const f of d.findings)
       context.report({
         node,
@@ -90,7 +101,7 @@ function create(context: any) {
     ImportExpression: (n: any) => visit(n.source),
     TSExternalModuleReference: (n: any) =>
       visit(n.expression, true, n.parent?.importKind === "type"),
-    TSImportType: (n: any) => visit(n.source ?? n.argument, false, true),
+    TSImportType: (n: any) => visit(n.source ?? n.argument, commonjs, true),
     CallExpression: (n: any) => visit(callArgument(n), true),
   };
 }

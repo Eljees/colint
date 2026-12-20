@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { project } from "./fixture.ts";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { check } from "./index.ts";
 test("Oxlint reports type, re-export, dynamic and CommonJS violations on the import line", (t) => {
   const root = project(t, {
     "colint.config.json": '{"aliases":{"@":"src"}}',
@@ -47,7 +48,7 @@ const rc = JSON.stringify({
   jsPlugins: [{ name: "colint", specifier: resolve("dist/plugin.js") }],
   rules: { "colint/boundaries": "error" },
 });
-test("Oxlint reports one policy error instead of a failure for each file", (t) => {
+test("Oxlint reports a policy error on each file instead of a failure", (t) => {
   const root = project(t, {
     "colint.config.json": '{"unknown":1}',
     "src/a.ts": 'import "./b.ts"',
@@ -56,8 +57,11 @@ test("Oxlint reports one policy error instead of a failure for each file", (t) =
   });
   const r = oxlint(root);
   assert.equal(r.status, 1, r.stderr + r.stdout);
-  assert.equal(r.rows.length, 1, r.stdout);
-  assert.match(r.rows[0].message, /\[policy\]/);
+  assert.deepEqual(
+    r.rows.map((d: any) => d.message.startsWith("[policy]")),
+    [true, true],
+    r.stdout,
+  );
 });
 test("Oxlint resolves type import-equals with the types condition", (t) => {
   const root = project(t, {
@@ -87,6 +91,8 @@ test("Oxlint resolves static imports of CommonJS sources with the require condit
   const root = project(t, {
     "package.json": '{"name":"root","dependencies":{"kit":"*"}}',
     "src/a.cts": 'import { x } from "kit"',
+    "src/b.cts": 'type T = import("kit").T',
+    "colint.config.json": '{"entrypoints":["src/*.cts"]}',
     "packages/kit/package.json":
       '{"name":"kit","exports":{".":{"require":"./run.cjs"}}}',
     "packages/kit/run.cjs": "",
@@ -94,4 +100,32 @@ test("Oxlint resolves static imports of CommonJS sources with the require condit
   });
   const r = oxlint(root);
   assert.deepEqual(r.rows, [], r.stdout);
+  assert.deepEqual(check(root).findings, []);
+});
+test("Oxlint reports a layer overlap of an imported non-source file as a policy error", (t) => {
+  const root = project(t, {
+    "colint.config.json":
+      '{"layers":{"all":["src/**"],"data":["src/schema.json"]},"layerImports":{"all":["data"],"data":[]}}',
+    "src/a.ts": 'import "./schema.json"',
+    "src/schema.json": "{}",
+    ".oxlintrc.json": rc,
+  });
+  const r = oxlint(root);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.deepEqual(
+    r.rows.map((d: any) => d.message),
+    ["[policy] Conflicting groups for src/schema.json in all, data"],
+  );
+});
+test("Oxlint reports a root that is not a directory", (t) => {
+  const root = project(t, {
+    "src/a.ts": 'import "./missing.ts"',
+    ".oxlintrc.json": JSON.stringify({
+      jsPlugins: [{ name: "colint", specifier: resolve("dist/plugin.js") }],
+      rules: { "colint/boundaries": ["error", { root: "missing" }] },
+    }),
+  });
+  const r = oxlint(root);
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.rows[0]?.message, /\[policy\] Root .* is not a directory/);
 });
