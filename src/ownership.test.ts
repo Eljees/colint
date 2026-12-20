@@ -351,3 +351,28 @@ test("session updates reject TypeScript policy files and keep state after a fail
     ["src/a.ts", "src/b.ts"],
   );
 });
+test("with ancestor imports allowed, a shared directory serves consumers in many directories", (t) => {
+  const root = project(t, {
+    "src/routes/page.ts": 'import "../shared/i18n/messages.ts"',
+    "src/components/card.ts": 'import "../shared/i18n/messages.ts"',
+    "src/shared/i18n/messages.ts": "",
+    "src/one/view.ts": 'import "../shared/alone.ts"',
+    "src/one/deep/part.ts": 'import "../../shared/alone.ts"',
+    "src/shared/alone.ts": "",
+    "src/two/view.ts": 'import "./shared/local.ts"',
+    "src/two/shared/local.ts": "",
+  });
+  const r = check(root, {
+    entrypoints: [
+      "src/{routes/page,components/card,one/view,one/deep/part,two/view}.ts",
+    ],
+    colocation: { ancestorImports: "allow" },
+  });
+  assert.deepEqual(
+    r.findings.map((f) => [f.rule, f.file, f.destination]),
+    [
+      ["unnecessary-sharing", "src/shared/alone.ts", "src/one/alone.ts"],
+      ["unnecessary-sharing", "src/two/shared/local.ts", "src/two/local.ts"],
+    ],
+  );
+});

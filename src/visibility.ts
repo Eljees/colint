@@ -74,7 +74,11 @@ export function home(
   });
   if (idx >= 0) {
     const scope = parts.slice(0, idx).join("/") || ".";
-    if (scope === common && !valid(layout.places(common)[0])) return;
+    // Consumers in more than one directory make the shared directory of their
+    // nearest common ancestor a correct home, also when ancestor imports would
+    // let the file sit in the ancestor directory itself.
+    const many = dirs.some((d) => d !== common);
+    if (scope === common && (many || !valid(layout.places(common)[0]))) return;
     if (inside(common, scope))
       return { rule: "unnecessary-sharing" as const, destination: dest };
   }
