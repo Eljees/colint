@@ -2,7 +2,7 @@ import { resolve, dirname, relative } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { loadPolicy, type Config } from "./config.ts";
 import { Project, packageName, type Edge } from "./project.ts";
-import { parse, type Parsed } from "./source.ts";
+import { parse, type Parsed, type Reference } from "./source.ts";
 import { cyclic } from "./cycles.ts";
 import { analyze, type Finding } from "./analysis.ts";
 export { defineConfig, type Config } from "./config.ts";
@@ -25,11 +25,14 @@ export type Report = {
   findings: Finding[];
   concentration: { target: string; consumers: number; branches: number }[];
 };
+/** `files` lists the original paths that the risk covers; an empty list covers the whole plan. */
+export type Risk = { message: string; files: string[] };
 export class Session {
   p: Project;
   cache: Cache;
   issues: Issue[] = [];
   sources = new Map<string, Edge[]>();
+  references = new Map<string, Reference[]>();
   policy: Set<string>;
   /** `policyFiles` lists the files that define `input`; edits to them need a new session. */
   constructor(
@@ -58,6 +61,7 @@ export class Session {
     }
     return {
       errors: entry.item.errors,
+      references: entry.item.references,
       edges: entry.item.requests.map((r) => this.p.edge(file, r)),
     };
   }
@@ -65,6 +69,7 @@ export class Session {
     for (const error of read.errors)
       this.issues.push({ rule: "parse", file, ...error });
     this.sources.set(file, read.edges);
+    this.references.set(file, read.references);
   }
   update(paths: string[]) {
     const files = [...new Set(paths)];
@@ -131,8 +136,10 @@ export class Session {
       positions = new Map(p.files.map((f) => [f, f])),
       stable = false,
       rounds = 0;
-    const risks = new Set<string>(),
-      history = new Set<string>();
+    const risks = new Map<string, Risk>(),
+      risk = (message: string, files: string[] = []) =>
+        risks.set(message, { message, files });
+    const history = new Set<string>();
     const occupied = new Set(p.paths);
     // Ignored files are absent from the inventory but still block a move on disk.
     const blocked = (to: string) => {
@@ -176,16 +183,17 @@ export class Session {
           p.fixed(to) ||
           p.test(to) !== p.test(from)
         ) {
-          risks.add(
+          risk(
             "Review the scope or fixed inputs of " +
               id +
               " before moving to " +
               to,
+            [id],
           );
           continue;
         }
         if (reverse.has(to) || blocked(to)) {
-          risks.add("Occupied destination " + to + " for " + id);
+          risk("Occupied destination " + to + " for " + id, [id]);
           continue;
         }
         if (!candidates.has(to)) candidates.set(to, []);
@@ -194,8 +202,9 @@ export class Session {
       let changed = false;
       for (const [to, ids] of candidates) {
         if (ids.length !== 1) {
-          risks.add(
+          risk(
             "Collision at " + to + " for " + ids.map((c) => c.id).join(", "),
+            ids.map((c) => c.id),
           );
           continue;
         }
@@ -210,7 +219,7 @@ export class Session {
       }
       const key = JSON.stringify([...next.values()]);
       if (history.has(key)) {
-        risks.add("Repeated placement state. Review unresolved moves.");
+        risk("Repeated placement state. Review unresolved moves.");
         break;
       }
       history.add(key);
@@ -227,7 +236,7 @@ export class Session {
       );
     }
     if (!stable)
-      risks.add("Simulation did not converge. Review the last proposed tree.");
+      risk("Simulation did not converge. Review the last proposed tree.");
     const alone = new Map<string, number>();
     for (const to of positions.values())
       alone.set(dirname(to), (alone.get(dirname(to)) ?? 0) + 1);
@@ -270,7 +279,7 @@ export class Session {
       updates,
       stable,
       rounds,
-      risks: [...risks],
+      risks: [...risks.values()],
       tree: Object.fromEntries(positions),
       graph: edges
         .filter((e) => e.to)

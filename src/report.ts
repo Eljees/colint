@@ -41,7 +41,7 @@ const views={
  Current:[titles,a.findings,finding],Simulated:[titles,b.findings,finding],
  Moves:[['From','To','Note'],d.moves,m=>[m.from,m.to,m.note||'']],
  Imports:[['File','Import','New source','New target'],d.updates,u=>[u.file+':'+u.line,u.spec,u.source,u.target]],
- Risks:[['Review before moving'],d.risks,r=>[r]],
+ Risks:[['Review before moving'],d.risks,r=>[r.message]],
  Tree:[['Current file','Proposed file'],Object.entries(d.tree),t=>t],
  Graph:[['Source','Target','Proposed source','Proposed target'],d.graph,([f,t,l])=>[f+':'+l,t,d.tree[f]||f,d.tree[t]||t]],
  Concentration:[['Current file','Consumers','Consumer directories'],a.concentration,x=>[x.target,x.consumers,x.branches]]}

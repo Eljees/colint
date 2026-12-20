@@ -20,6 +20,24 @@ export type Naming = {
   used: (dir: string) => string | undefined;
   alone?: boolean;
 };
+export const extensions = [
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".d.ts",
+];
+export const extensionAlias: Record<string, string[]> = {
+  ".js": [".ts", ".tsx", ".js"],
+  ".mjs": [".mts", ".mjs"],
+  ".cjs": [".cts", ".cjs"],
+  ".jsx": [".tsx", ".jsx"],
+};
 export const isSource = (f: string) => /\.[mc]?[jt]sx?$/.test(f);
 export const skip = new Set([
   "node_modules",
@@ -75,6 +93,7 @@ export function inventory(root: string, ignore: string[]) {
 type Manifest = {
   name?: string;
   exports?: unknown;
+  imports?: unknown;
   main?: string;
   bin?: string | Record<string, string>;
   dependencies?: Record<string, string>;
@@ -116,7 +135,7 @@ function targets(value: unknown): string[] {
     ? Object.values(value).flatMap(targets)
     : [];
 }
-function wildcard(key: string, spec: string) {
+export function wildcard(key: string, spec: string) {
   const star = key.indexOf("*");
   if (star < 0) return key === spec;
   const head = key.slice(0, star),
@@ -140,7 +159,7 @@ export class Project {
   private trees = new Map<string, RouteTree | undefined>();
   private resolvers = new Map<string, ResolverFactory>();
   private owners = new Map<string, Workspace>();
-  private localAliases = new Map<string, string[]>();
+  private localPaths = new Map<string, [string, string[]][]>();
   /** Absolute paths of the TypeScript configurations that the resolver read. */
   configs = new Set<string>();
   constructor(root: string, config: Config, editor = false) {
@@ -317,24 +336,8 @@ export class Project {
     if (!r) {
       r = new ResolverFactory({
         tsconfig: "auto",
-        extensions: [
-          ".ts",
-          ".tsx",
-          ".mts",
-          ".cts",
-          ".js",
-          ".jsx",
-          ".mjs",
-          ".cjs",
-          ".json",
-          ".d.ts",
-        ],
-        extensionAlias: {
-          ".js": [".ts", ".tsx", ".js"],
-          ".mjs": [".mts", ".mjs"],
-          ".cjs": [".cts", ".cjs"],
-          ".jsx": [".tsx", ".jsx"],
-        },
+        extensions,
+        extensionAlias,
         conditionNames: [
           ...(types ? ["types"] : []),
           "node",
@@ -349,20 +352,32 @@ export class Project {
     }
     return r;
   }
-  private alias(from: string, spec: string) {
-    let keys = this.localAliases.get(from);
-    if (!keys) {
+  /**
+   * TypeScript paths of the configuration that the resolver chose for `from`,
+   * in declaration order, with root-relative targets.
+   */
+  mappings(from: string) {
+    let paths = this.localPaths.get(from);
+    if (!paths) {
       // The resolver selects the configuration by file membership, project
       // references and jsconfig files, so alias keys must come from its choice.
       const found = this.resolver(from).findTsconfigSync(
         resolve(this.root, from),
       );
       for (const f of found?.tsconfigFilePaths ?? []) this.configs.add(f);
-      keys = Object.keys(found?.tsconfig.compilerOptions.paths ?? {});
-      this.localAliases.set(from, keys);
+      paths = Object.entries(found?.tsconfig.compilerOptions.paths ?? {}).map(
+        ([k, v]) => [
+          k,
+          v.map((t) => relative(this.root, resolve(this.root, t))),
+        ],
+      );
+      this.localPaths.set(from, paths);
     }
+    return paths;
+  }
+  private alias(from: string, spec: string) {
     return (
-      keys.some((k) => wildcard(k, spec)) ||
+      this.mappings(from).some(([k]) => wildcard(k, spec)) ||
       Object.keys(this.settings(from).aliases).some((k) =>
         k.endsWith("$")
           ? spec === k.slice(0, -1)
