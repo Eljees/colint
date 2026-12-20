@@ -252,10 +252,16 @@ export class Project {
     );
   }
   colocation(file: string) {
-    const c = this.settings(file).colocation;
+    const c = this.settings(file).colocation,
+      tree = this.route(file);
     return {
       ...c,
       shared: (dir: string) => this.shared(dir, c.sharedDirectories),
+      own: tree
+        ? (dir: string) =>
+            dirname(dir) === dirname(file) &&
+            basename(dir).startsWith(tree.prefix)
+        : undefined,
     };
   }
   fixed(file: string) {

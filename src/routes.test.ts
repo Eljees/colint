@@ -104,3 +104,32 @@ test("an override sets the ignore prefix of one route tree", (t) => {
     /ignore prefix/,
   );
 });
+
+test("with denied descendant imports a route sees the prefixed folders of its directory", (t) => {
+  const root = project(t, {
+    "app/src/routes/_authed/billing.tsx":
+      'import "./-billing/card.tsx";import "./-billing/fields/amount.tsx";import "./settings/-form/field.tsx"',
+    "app/src/routes/_authed/-billing/card.tsx": 'import "./fields/amount.tsx"',
+    "app/src/routes/_authed/-billing/fields/amount.tsx": "",
+    "app/src/routes/_authed/settings/-form/field.tsx": "",
+    "app/src/routes/_authed/settings/index.tsx": 'import "./-form/field.tsx"',
+  });
+  const r = check(root, {
+    ...policy,
+    colocation: { descendantImports: "deny" },
+  });
+  assert.deepEqual(pairs(r, "directory-visibility").sort(), [
+    [
+      "app/src/routes/_authed/-billing/card.tsx",
+      "app/src/routes/_authed/-billing/fields/amount.tsx",
+    ],
+    [
+      "app/src/routes/_authed/billing.tsx",
+      "app/src/routes/_authed/-billing/fields/amount.tsx",
+    ],
+    [
+      "app/src/routes/_authed/billing.tsx",
+      "app/src/routes/_authed/settings/-form/field.tsx",
+    ],
+  ]);
+});
