@@ -82,7 +82,10 @@ test("two files cannot move to the same path", async (t) => {
   });
   const result = plan(root, { entrypoints: ["basket/entry.ts"] });
   assert.deepEqual(result.moves, []);
-  assert.match(result.risks.join(" "), /Collision at basket\/price.ts/);
+  assert.match(
+    result.risks.map((r) => r.message).join(" "),
+    /Collision at basket\/price.ts/,
+  );
   assert.deepEqual(result.before, result.after);
 });
 test("a scoped shared directory can serve two branches without exposing private files", (t) => {
@@ -145,7 +148,7 @@ test("an ignored file at the destination blocks the move", async (t) => {
   });
   assert.deepEqual(result.moves, []);
   assert.match(
-    result.risks.join(" "),
+    result.risks.map((r) => r.message).join(" "),
     /Occupied destination checkout\/money.ts/,
   );
 });
@@ -241,7 +244,7 @@ test("the planner keeps every member of a cycle in place", async (t) => {
       JSON.stringify(r.before.findings),
     );
     assert.deepEqual(r.moves, []);
-    assert.match(r.risks.join(" "), /of other\/c.ts/);
+    assert.match(r.risks.map((r) => r.message).join(" "), /of other\/c.ts/);
   }
 });
 test("a file at a required shared directory path blocks the move", async (t) => {
@@ -258,7 +261,7 @@ test("a file at a required shared directory path blocks the move", async (t) => 
   });
   assert.deepEqual(r.moves, []);
   assert.match(
-    r.risks.join(" "),
+    r.risks.map((r) => r.message).join(" "),
     /Occupied destination feature\/shared\/util.ts/,
   );
 });
@@ -319,7 +322,10 @@ test("an exception for an unresolved import does not unlock its move", async (t)
     ],
   });
   assert.deepEqual(r.moves, []);
-  assert.match(r.risks.join(" "), /checkout\/shared\/loader.ts/);
+  assert.match(
+    r.risks.map((r) => r.message).join(" "),
+    /checkout\/shared\/loader.ts/,
+  );
 });
 test("session updates reject TypeScript policy files and keep state after a failed read", async (t) => {
   const { Session } = await import("./index.ts");
