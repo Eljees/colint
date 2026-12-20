@@ -23,7 +23,8 @@ import {
 import type { Reference } from "./source.ts";
 import { inside } from "./visibility.ts";
 const { dirname, join, relative } = posix;
-export type Move = { from: string; to: string };
+/** `subject` names the module that a test moves with; the two form one move group. */
+export type Move = { from: string; to: string; subject?: string };
 /** `files` lists the original paths that the risk covers; an empty list covers the whole plan. */
 export type Risk = { message: string; files: string[] };
 /** The parsed imports and references of each original file. */
@@ -519,17 +520,39 @@ const relativePath = (s: string) =>
 /**
  * Keeps back each move that a planning risk covers, each move that breaks a
  * specifier Colint cannot rewrite, and each move to a place that stays
- * occupied. A kept-back move can break other moves, so the check repeats.
+ * occupied. A test and its subject form one group, so a test never leaves its
+ * subject behind and a subject never leaves its test behind. A kept-back move
+ * can break other moves, so the check repeats.
  */
 export function prepare(session: Graph, moves: Move[], risks: Risk[]) {
   const whole = risks.find((r) => !r.files.length);
   const skipped: Skip[] = [];
-  let applied: Move[] = [];
+  const group = (m: Move) => m.subject ?? m.from;
+  const hold = (list: Move[], held: Map<string, string>) => {
+    const groups = new Set(
+      list.filter((m) => held.has(m.from)).map((m) => group(m)),
+    );
+    for (const m of list)
+      if (groups.has(group(m)))
+        skipped.push({
+          ...m,
+          risk:
+            held.get(m.from) ??
+            (m.subject
+              ? "The subject " + m.subject + " stays"
+              : "Its test " +
+                list.find((x) => x.subject === m.from && held.has(x.from))!
+                  .from +
+                " stays"),
+        });
+    return list.filter((m) => !groups.has(group(m)));
+  };
+  const planned = new Map<string, string>();
   for (const m of moves) {
     const risk = whole ?? risks.find((r) => r.files.includes(m.from));
-    if (risk) skipped.push({ ...m, risk: risk.message });
-    else applied.push(m);
+    if (risk) planned.set(m.from, risk.message);
   }
+  let applied = hold(moves, planned);
   for (;;) {
     const held = new Map<string, string>(),
       leaving = new Set(applied.map((m) => m.from));
@@ -553,9 +576,7 @@ export function prepare(session: Graph, moves: Move[], risks: Risk[]) {
           );
     if (!applied.some((m) => held.has(m.from)))
       return { applied, skipped, ...result };
-    for (const m of applied)
-      if (held.has(m.from)) skipped.push({ ...m, risk: held.get(m.from)! });
-    applied = applied.filter((m) => !held.has(m.from));
+    applied = hold(applied, held);
   }
 }
 function git(root: string, args: string[]) {

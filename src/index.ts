@@ -1,4 +1,4 @@
-import { resolve, dirname, relative } from "node:path";
+import { resolve, dirname, join, relative } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { loadPolicy, type Config } from "./config.ts";
 import { Project, packageName, type Edge } from "./project.ts";
@@ -6,6 +6,7 @@ import { parse, type Parsed, type Reference } from "./source.ts";
 import { cyclic } from "./cycles.ts";
 import { analyze, type Finding } from "./analysis.ts";
 import { rewrite, type Move, type Risk } from "./apply.ts";
+import { subjects } from "./subjects.ts";
 export { defineConfig, type Config } from "./config.ts";
 export type { Finding } from "./analysis.ts";
 export type { Move, Risk } from "./apply.ts";
@@ -166,6 +167,14 @@ export class Session {
         .map((f) => f.file),
     ]);
     const notes = new Map<string, string>();
+    const tests = subjects(this);
+    const companions = new Map<string, string[]>();
+    for (const [test, subject] of tests)
+      companions.set(subject, [...(companions.get(subject) ?? []), test]);
+    const members = (id: string) => {
+      const subject = tests.get(id) ?? id;
+      return [subject, ...(companions.get(subject) ?? [])];
+    };
     for (; rounds < 64; rounds++) {
       reverse.clear();
       for (const [original, file] of positions) reverse.set(file, original);
@@ -214,6 +223,45 @@ export class Session {
       const stay = (ids: string[]) => {
         for (const id of ids) next.set(id, positions.get(id)!);
       };
+      // A test keeps its place relative to its subject, so a test folder
+      // beside the subject moves with it.
+      for (const [test, subject] of tests) {
+        const at = next.get(subject)!;
+        const to =
+          at === subject
+            ? test
+            : join(dirname(at), relative(dirname(subject), test));
+        if (to === positions.get(test)) continue;
+        const group = [subject, test];
+        if (
+          suspect.has(test) ||
+          p.owner(to) !== p.owner(test) ||
+          p.generated(to) ||
+          p.fixed(to) ||
+          !p.test(to)
+        ) {
+          risk(
+            "Review the scope or fixed inputs of " +
+              test +
+              " before moving it to " +
+              to +
+              " with " +
+              subject,
+            group,
+          );
+          stay(group);
+        } else if (
+          (reverse.has(to) && reverse.get(to) !== test) ||
+          blocked(to) ||
+          [...next].some(([id, at]) => at === to && id !== test)
+        ) {
+          risk(
+            "Occupied destination " + to + " for " + test + " of " + subject,
+            group,
+          );
+          stay(group);
+        } else next.set(test, to);
+      }
       // An extensionless specifier that reaches another file first after a
       // move changes what the code runs, so the planner proposes no such move.
       for (;;) {
@@ -241,9 +289,9 @@ export class Session {
                 r.spec +
                 ": " +
                 r.reason,
-              [id],
+              members(id),
             );
-            stay([id]);
+            stay(members(id));
             held = true;
           }
         }
@@ -287,8 +335,14 @@ export class Session {
     const moves = [...positions]
       .filter(([from, to]) => from !== to)
       .map(([from, to]) => {
-        const note = alone.get(dirname(to)) === 1 ? notes.get(from) : undefined;
-        return note ? { from, to, note } : { from, to };
+        const note = alone.get(dirname(to)) === 1 ? notes.get(from) : undefined,
+          subject = tests.get(from);
+        return {
+          from,
+          to,
+          ...(note && { note }),
+          ...(subject && { subject }),
+        };
       });
     const updates = [];
     for (const e of edges) {
