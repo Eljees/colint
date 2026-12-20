@@ -12,7 +12,6 @@ import {
 import { posix, resolve as absolute } from "node:path";
 import pm from "picomatch";
 import { exports as exported, imports as imported } from "resolve.exports";
-import type { Risk, Session } from "./index.ts";
 import {
   extensionAlias,
   extensions,
@@ -24,7 +23,16 @@ import {
 import type { Reference } from "./source.ts";
 import { inside } from "./visibility.ts";
 const { dirname, join, relative } = posix;
-export type Move = { from: string; to: string };
+/** `subject` names the module that a test moves with; the two form one move group. */
+export type Move = { from: string; to: string; subject?: string };
+/** `files` lists the original paths that the risk covers; an empty list covers the whole plan. */
+export type Risk = { message: string; files: string[] };
+/** The parsed imports and references of each original file. */
+export type Graph = {
+  p: Project;
+  sources: Map<string, Edge[]>;
+  references: Map<string, Reference[]>;
+};
 type Spot = { line: number; column: number };
 /** `file` is the path before the moves and `path` the path after them. */
 export type Edit = Spot & {
@@ -34,13 +42,18 @@ export type Edit = Spot & {
   next: string;
   range: [number, number];
 };
-/** `holds` lists the moves that break the specifier; an empty list asks for a manual check only. */
+/**
+ * `holds` lists the moves that break the specifier; an empty list asks for a
+ * manual check only. `shadow` is set when the resolver reaches another file
+ * first, and `involved` lists each moved file of that clash.
+ */
 export type Review = Spot & {
   file: string;
   path: string;
   spec: string;
   reason: string;
   holds: string[];
+  shadow?: { first: string; involved: string[] };
 };
 export type Skip = Move & { risk: string };
 export type Changed = Spot & {
@@ -280,7 +293,7 @@ export type Rewrite = { edits: Edit[]; reviews: Review[] };
  * Finds every specifier that the moves break. A specifier that is not a plain
  * string, or that has no equal form at the new place, goes to manual review.
  */
-export function rewrite(session: Session, moves: Move[]): Rewrite {
+export function rewrite(session: Graph, moves: Move[]): Rewrite {
   const p = session.p;
   const moved = new Map(moves.map((m) => [m.from, m.to]));
   const at = (f: string) => moved.get(f) ?? f;
@@ -321,6 +334,7 @@ export function rewrite(session: Session, moves: Move[]): Rewrite {
     r: Spot & { spec?: string },
     reason: string,
     holds: string[] = [],
+    shadow?: Review["shadow"],
   ) =>
     reviews.push({
       file,
@@ -330,7 +344,10 @@ export function rewrite(session: Session, moves: Move[]): Rewrite {
       spec: r.spec ?? "<computed>",
       reason,
       holds,
+      ...(shadow && { shadow }),
     });
+  const involved = (...files: string[]) =>
+    [...new Set(files)].filter((f) => at(f) !== f);
   // Keeping the target in place is enough when only the target moved or when
   // the specifier does not depend on the importer.
   const culprit = (file: string, target: string) => [
@@ -390,6 +407,7 @@ export function rewrite(session: Session, moves: Move[]): Rewrite {
           r,
           "The moved file " + other + " takes the place of " + to,
           [arriving.get(other) ?? to],
+          { first: other, involved: involved(file, arriving.get(other)!) },
         );
       return;
     }
@@ -414,6 +432,10 @@ export function rewrite(session: Session, moves: Move[]): Rewrite {
           " before " +
           target,
         [arriving.has(other) ? arriving.get(other)! : holds[0]],
+        {
+          first: other,
+          involved: involved(file, to, arriving.get(other) ?? file),
+        },
       );
     change(file, r, next.spec, target, holds);
   }
@@ -498,17 +520,39 @@ const relativePath = (s: string) =>
 /**
  * Keeps back each move that a planning risk covers, each move that breaks a
  * specifier Colint cannot rewrite, and each move to a place that stays
- * occupied. A kept-back move can break other moves, so the check repeats.
+ * occupied. A test and its subject form one group, so a test never leaves its
+ * subject behind and a subject never leaves its test behind. A kept-back move
+ * can break other moves, so the check repeats.
  */
-export function prepare(session: Session, moves: Move[], risks: Risk[]) {
+export function prepare(session: Graph, moves: Move[], risks: Risk[]) {
   const whole = risks.find((r) => !r.files.length);
   const skipped: Skip[] = [];
-  let applied: Move[] = [];
+  const group = (m: Move) => m.subject ?? m.from;
+  const hold = (list: Move[], held: Map<string, string>) => {
+    const groups = new Set(
+      list.filter((m) => held.has(m.from)).map((m) => group(m)),
+    );
+    for (const m of list)
+      if (groups.has(group(m)))
+        skipped.push({
+          ...m,
+          risk:
+            held.get(m.from) ??
+            (m.subject
+              ? "The subject " + m.subject + " stays"
+              : "Its test " +
+                list.find((x) => x.subject === m.from && held.has(x.from))!
+                  .from +
+                " stays"),
+        });
+    return list.filter((m) => !groups.has(group(m)));
+  };
+  const planned = new Map<string, string>();
   for (const m of moves) {
     const risk = whole ?? risks.find((r) => r.files.includes(m.from));
-    if (risk) skipped.push({ ...m, risk: risk.message });
-    else applied.push(m);
+    if (risk) planned.set(m.from, risk.message);
   }
+  let applied = hold(moves, planned);
   for (;;) {
     const held = new Map<string, string>(),
       leaving = new Set(applied.map((m) => m.from));
@@ -532,9 +576,7 @@ export function prepare(session: Session, moves: Move[], risks: Risk[]) {
           );
     if (!applied.some((m) => held.has(m.from)))
       return { applied, skipped, ...result };
-    for (const m of applied)
-      if (held.has(m.from)) skipped.push({ ...m, risk: held.get(m.from)! });
-    applied = applied.filter((m) => !held.has(m.from));
+    applied = hold(applied, held);
   }
 }
 function git(root: string, args: string[]) {
@@ -605,7 +647,7 @@ export function move(root: string, moves: Move[], edits: Edit[]) {
     }
 }
 /** Lists each import that does not reach the moved place of its old target. */
-export function verify(before: Session, after: Session, moves: Move[]) {
+export function verify(before: Graph, after: Graph, moves: Move[]) {
   const moved = new Map(moves.map((m) => [m.from, m.to]));
   const at = (f: string) => moved.get(f) ?? f;
   const changed: Changed[] = [];

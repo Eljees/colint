@@ -1,12 +1,15 @@
-import { resolve, dirname, relative } from "node:path";
+import { resolve, dirname, join, relative } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { loadPolicy, type Config } from "./config.ts";
 import { Project, packageName, type Edge } from "./project.ts";
 import { parse, type Parsed, type Reference } from "./source.ts";
 import { cyclic } from "./cycles.ts";
 import { analyze, type Finding } from "./analysis.ts";
+import { rewrite, type Move, type Risk } from "./apply.ts";
+import { subjects } from "./subjects.ts";
 export { defineConfig, type Config } from "./config.ts";
 export type { Finding } from "./analysis.ts";
+export type { Move, Risk } from "./apply.ts";
 type Issue = {
   file: string;
   rule: "parse";
@@ -25,8 +28,6 @@ export type Report = {
   findings: Finding[];
   concentration: { target: string; consumers: number; branches: number }[];
 };
-/** `files` lists the original paths that the risk covers; an empty list covers the whole plan. */
-export type Risk = { message: string; files: string[] };
 export class Session {
   p: Project;
   cache: Cache;
@@ -166,6 +167,14 @@ export class Session {
         .map((f) => f.file),
     ]);
     const notes = new Map<string, string>();
+    const tests = subjects(this);
+    const companions = new Map<string, string[]>();
+    for (const [test, subject] of tests)
+      companions.set(subject, [...(companions.get(subject) ?? []), test]);
+    const members = (id: string) => {
+      const subject = tests.get(id) ?? id;
+      return [subject, ...(companions.get(subject) ?? [])];
+    };
     for (; rounds < 64; rounds++) {
       reverse.clear();
       for (const [original, file] of positions) reverse.set(file, original);
@@ -199,7 +208,7 @@ export class Session {
         if (!candidates.has(to)) candidates.set(to, []);
         candidates.get(to)!.push({ id, note: finding.note });
       }
-      let changed = false;
+      const chosen = new Map<string, string | undefined>();
       for (const [to, ids] of candidates) {
         if (ids.length !== 1) {
           risk(
@@ -209,10 +218,93 @@ export class Session {
           continue;
         }
         next.set(ids[0].id, to);
-        if (ids[0].note) notes.set(ids[0].id, ids[0].note);
-        else notes.delete(ids[0].id);
-        changed = true;
+        chosen.set(ids[0].id, ids[0].note);
       }
+      const stay = (ids: string[]) => {
+        for (const id of ids) next.set(id, positions.get(id)!);
+      };
+      // A test keeps its place relative to its subject, so a test folder
+      // beside the subject moves with it.
+      for (const [test, subject] of tests) {
+        const at = next.get(subject)!;
+        const to =
+          at === subject
+            ? test
+            : join(dirname(at), relative(dirname(subject), test));
+        if (to === positions.get(test)) continue;
+        const group = [subject, test];
+        if (
+          suspect.has(test) ||
+          p.owner(to) !== p.owner(test) ||
+          p.generated(to) ||
+          p.fixed(to) ||
+          !p.test(to)
+        ) {
+          risk(
+            "Review the scope or fixed inputs of " +
+              test +
+              " before moving it to " +
+              to +
+              " with " +
+              subject,
+            group,
+          );
+          stay(group);
+        } else if (
+          (reverse.has(to) && reverse.get(to) !== test) ||
+          blocked(to) ||
+          [...next].some(([id, at]) => at === to && id !== test)
+        ) {
+          risk(
+            "Occupied destination " + to + " for " + test + " of " + subject,
+            group,
+          );
+          stay(group);
+        } else next.set(test, to);
+      }
+      // An extensionless specifier that reaches another file first after a
+      // move changes what the code runs, so the planner proposes no such move.
+      for (;;) {
+        const moves: Move[] = [...next]
+          .filter(([from, to]) => from !== to)
+          .map(([from, to]) => ({ from, to }));
+        const clashes = rewrite(this, moves).reviews.filter((r) => r.shadow);
+        const fresh = (id: string) => next.get(id) !== positions.get(id);
+        let held = false;
+        for (const r of clashes) {
+          const culprits = r.holds.some(fresh)
+            ? r.holds.filter(fresh)
+            : r.shadow!.involved.filter(fresh);
+          for (const id of culprits) {
+            risk(
+              "Shadowed destination " +
+                next.get(id) +
+                " for " +
+                id +
+                ". At " +
+                r.file +
+                ":" +
+                r.line +
+                " " +
+                r.spec +
+                ": " +
+                r.reason,
+              members(id),
+            );
+            stay(members(id));
+            held = true;
+          }
+        }
+        if (!held) break;
+      }
+      let changed = false;
+      for (const [id, to] of next)
+        if (to !== positions.get(id)) {
+          changed = true;
+          const note = chosen.get(id);
+          if (note) notes.set(id, note);
+          else if (chosen.has(id)) notes.delete(id);
+        }
       if (!changed) {
         stable = true;
         break;
@@ -243,8 +335,14 @@ export class Session {
     const moves = [...positions]
       .filter(([from, to]) => from !== to)
       .map(([from, to]) => {
-        const note = alone.get(dirname(to)) === 1 ? notes.get(from) : undefined;
-        return note ? { from, to, note } : { from, to };
+        const note = alone.get(dirname(to)) === 1 ? notes.get(from) : undefined,
+          subject = tests.get(from);
+        return {
+          from,
+          to,
+          ...(note && { note }),
+          ...(subject && { subject }),
+        };
       });
     const updates = [];
     for (const e of edges) {

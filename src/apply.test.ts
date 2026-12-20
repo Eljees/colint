@@ -239,7 +239,12 @@ test("apply rewrites mock paths and URL paths of moved files", (t) => {
     'import { vi } from "vitest"; vi.mock("./format.ts"); import "./page.ts";',
   );
 });
-test("apply keeps back a move that makes an extensionless import reach another file", (t) => {
+const planned = (root: string) =>
+  JSON.parse(read(root, ".colint/plan.json")) as {
+    moves: { from: string; to: string; subject?: string }[];
+    risks: { message: string; files: string[] }[];
+  };
+test("plan never proposes a destination that an extensionless import reaches through another file", (t) => {
   const root = project(t, {
     "colint.config.json": '{"entrypoints":["src/main.ts"]}',
     "src/main.ts": 'import "./cart/page.ts"; import "./shop/page.ts";',
@@ -250,18 +255,172 @@ test("apply keeps back a move that makes an extensionless import reach another f
     "src/shop/card.tsx": "export {}",
     "src/util/card.ts": "export {}",
   });
-  const plan = run(root, "plan");
-  assert.equal(plan.status, 1);
+  assert.equal(run(root, "plan").status, 1);
+  const { moves, risks } = planned(root);
+  assert.deepEqual(moves, []);
+  assert.deepEqual(
+    risks.map((r) => [r.files, r.message.split(".")[0]]),
+    [
+      [["src/lib/guide.tsx"], "Shadowed destination src/cart/guide"],
+      [["src/util/card.ts"], "Shadowed destination src/shop/card"],
+    ],
+  );
+  assert.match(
+    risks[0].message,
+    /At src\/cart\/page\.ts:1 \.\.\/lib\/guide: The specifier \.\/guide reaches src\/cart\/guide\.ts before src\/cart\/guide\.tsx/,
+  );
+  const r = run(root, "plan", "--apply", "--dry-run");
+  assert.doesNotMatch(r.out, /Cannot rewrite/);
+});
+test("plan moves a test with the module of the same name and apply rewrites its mocks", (t) => {
+  const root = project(t, {
+    "colint.config.json": '{"entrypoints":["src/main.ts"]}',
+    "src/main.ts": 'import "./cart/page.ts"',
+    "src/cart/page.ts": 'import { format } from "../lib/util/format"; format;',
+    "src/lib/util/format.ts":
+      'import { round } from "../round.ts"; export const format = round;',
+    "src/lib/round.ts": "export const round = 1",
+    "src/lib/util/format.test.ts": [
+      'import { vi } from "vitest";',
+      'vi.mock("./format");',
+      'vi.mock("../round.ts");',
+      'import { format } from "./format";',
+      'import { round } from "../round.ts";',
+      "format; round;",
+    ].join("\n"),
+  });
+  assert.equal(run(root, "plan").status, 1);
+  assert.deepEqual(
+    planned(root).moves.filter((m) => m.from.startsWith("src/lib/util/")),
+    [
+      {
+        from: "src/lib/util/format.test.ts",
+        to: "src/cart/format.test.ts",
+        subject: "src/lib/util/format.ts",
+      },
+      { from: "src/lib/util/format.ts", to: "src/cart/format.ts" },
+    ],
+  );
+  const r = run(root, "plan", "--apply");
+  assert.equal(r.status, 0, r.err + r.out);
+  assert.equal(
+    read(root, "src/cart/format.test.ts"),
+    [
+      'import { vi } from "vitest";',
+      'vi.mock("./format");',
+      'vi.mock("./round.ts");',
+      'import { format } from "./format";',
+      'import { round } from "./round.ts";',
+      "format; round;",
+    ].join("\n"),
+  );
+});
+test("plan moves a test folder test that imports only one production module", (t) => {
+  const root = project(t, {
+    "colint.config.json": '{"entrypoints":["src/main.ts"]}',
+    "src/main.ts": 'import "./cart/page.ts"',
+    "src/cart/page.ts": 'import { total } from "../lib/util/total.ts"; total;',
+    "src/lib/util/total.ts": "export const total = 1",
+    "src/lib/util/__tests__/sum.test.ts":
+      'import { total } from "../total.ts"; import { helper } from "../../../shared/test/helper.ts"; total; helper;',
+    "src/shared/test/helper.ts": "export const helper = 1",
+    "tests/total.test.ts":
+      'import { total } from "../src/lib/util/total.ts"; total;',
+  });
+  assert.equal(run(root, "plan").status, 1);
+  assert.deepEqual(planned(root).moves, [
+    {
+      from: "src/lib/util/__tests__/sum.test.ts",
+      to: "src/cart/__tests__/sum.test.ts",
+      subject: "src/lib/util/total.ts",
+    },
+    { from: "src/lib/util/total.ts", to: "src/cart/total.ts" },
+    {
+      from: "src/shared/test/helper.ts",
+      to: "src/cart/__tests__/helper.ts",
+    },
+  ]);
+  const r = run(root, "plan", "--apply");
+  assert.doesNotMatch(r.out, /Skip|Review|Changed target/);
+  assert.equal(
+    read(root, "src/cart/__tests__/sum.test.ts"),
+    'import { total } from "../total.ts"; import { helper } from "./helper.ts"; total; helper;',
+  );
+  assert.equal(
+    read(root, "tests/total.test.ts"),
+    'import { total } from "../src/cart/total.ts"; total;',
+  );
+});
+test("plan keeps a test with two production imports and no module of its name in place", (t) => {
+  const root = project(t, {
+    "colint.config.json": '{"entrypoints":["src/main.ts"]}',
+    "src/main.ts": 'import "./cart/page.ts"',
+    "src/cart/page.ts": 'import { total } from "../lib/total.ts"; total;',
+    "src/lib/total.ts": "export const total = 1",
+    "src/lib/other.ts": "export const other = 1",
+    "src/lib/both.test.ts":
+      'import { total } from "./total.ts"; import { other } from "./other.ts"; total; other;',
+  });
+  assert.equal(run(root, "plan").status, 1);
+  assert.deepEqual(planned(root).moves, [
+    { from: "src/lib/total.ts", to: "src/cart/total.ts" },
+  ]);
+});
+test("plan pairs a test only with a source module and not with a data file", (t) => {
+  const root = project(t, {
+    "colint.config.json": '{"entrypoints":["src/main.ts"]}',
+    "src/main.ts": 'import "./cart/page.ts"',
+    "src/cart/page.ts": 'import { total } from "../lib/total.ts"; total;',
+    "src/lib/total.ts": "export const total = 1",
+    "src/lib/examples.json": "[]",
+    "src/lib/examples.test.ts":
+      'import examples from "./examples.json"; examples;',
+  });
+  assert.equal(run(root, "plan").status, 1);
+  assert.deepEqual(planned(root).moves, [
+    { from: "src/lib/total.ts", to: "src/cart/total.ts" },
+  ]);
+});
+test("apply keeps back a test and its module as one group", (t) => {
+  const root = project(t, {
+    "package.json": '{"imports":{"#lib/*":"./src/lib/*.ts"}}',
+    "colint.config.json": '{"entrypoints":["src/main.ts"]}',
+    "src/main.ts": 'import "./cart/page.ts"',
+    "src/cart/page.ts": 'import { fee } from "#lib/fee"; fee;',
+    "src/lib/fee.ts": "export const fee = 1",
+    "src/lib/fee.test.ts": 'import { fee } from "./fee.ts"; fee;',
+  });
+  assert.equal(run(root, "plan").status, 1);
+  assert.equal(planned(root).moves.length, 2);
   const r = run(root, "plan", "--apply");
   assert.match(
     r.out,
-    /Skip src\/lib\/guide\.tsx → src\/cart\/guide\.tsx\. Cannot rewrite src\/cart\/page\.ts:1 \.\.\/lib\/guide/,
+    /Skip src\/lib\/fee\.ts → src\/cart\/fee\.ts\. Cannot rewrite/,
   );
   assert.match(
     r.out,
-    /Skip src\/util\/card\.ts → src\/shop\/card\.ts\. Cannot rewrite src\/shop\/page\.ts:1 \.\/card/,
+    /Skip src\/lib\/fee\.test\.ts → src\/cart\/fee\.test\.ts\. The subject src\/lib\/fee\.ts stays/,
   );
-  assert.doesNotMatch(r.out, /Changed target/);
-  assert.equal(read(root, "src/lib/guide.tsx"), "export {}");
-  assert.equal(read(root, "src/util/card.ts"), "export {}");
+  assert.equal(
+    read(root, "src/lib/fee.test.ts"),
+    'import { fee } from "./fee.ts"; fee;',
+  );
+});
+test("apply keeps back a module when its test cannot move", (t) => {
+  const root = project(t, {
+    ...simple,
+    "src/lib/format.test.ts":
+      'import { vi } from "vitest"; vi.mock("./missing"); import { format } from "./format.ts"; format;',
+  });
+  assert.equal(run(root, "plan").status, 1);
+  const r = run(root, "plan", "--apply");
+  assert.match(
+    r.out,
+    /Skip src\/lib\/format\.test\.ts → src\/cart\/format\.test\.ts\. Cannot rewrite src\/lib\/format\.test\.ts:1 \.\/missing/,
+  );
+  assert.match(
+    r.out,
+    /Skip src\/lib\/format\.ts → src\/cart\/format\.ts\. Its test src\/lib\/format\.test\.ts stays/,
+  );
+  assert.equal(read(root, "src/lib/format.ts"), "export const format = 1");
 });
