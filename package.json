@@ -1,0 +1,45 @@
+{
+  "name": "@local/colint",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Check module boundaries and file ownership in JavaScript and TypeScript projects.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "colint": "./dist/cli.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./oxlint": "./dist/plugin.js",
+    "./schema": "./schema.json"
+  },
+  "files": [
+    "dist",
+    "schema.json",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test src/*.test.ts",
+    "build": "tsc && chmod +x dist/cli.js && node dist/schema.js",
+    "bench": "node src/benchmark.ts",
+    "format": "prettier --write src"
+  },
+  "dependencies": {
+    "chokidar": "6.0.1",
+    "jsonc-parser": "3.3.1",
+    "oxc-parser": "0.163.0",
+    "oxc-resolver": "11.25.0",
+    "picomatch": "4.0.7",
+    "resolve.exports": "2.0.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/picomatch": "4.0.3",
+    "oxlint": "1.93.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  }
+}

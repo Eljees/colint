@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "rules": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "enum": [
+          "application-isolation",
+          "layer",
+          "public-api",
+          "dependency",
+          "broad-export",
+          "directory-visibility",
+          "placement",
+          "unnecessary-sharing",
+          "orphan",
+          "cycle",
+          "workspace-cycle",
+          "re-export",
+          "unresolved",
+          "unused-exception",
+          "parse"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "off",
+          "error"
+        ]
+      }
+    },
+    "entrypoints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "generated": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "development": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "colocation": {
+      "type": "object",
+      "properties": {
+        "sharedDirectories": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "ancestorImports": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "shared-only"
+          ]
+        },
+        "descendantImports": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "$schema": {
+      "type": "string"
+    },
+    "ignore": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "workspaces": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "applications": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "boundaries": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "layers": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "layerImports": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "overrides": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "rules": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "application-isolation",
+                "layer",
+                "public-api",
+                "dependency",
+                "broad-export",
+                "directory-visibility",
+                "placement",
+                "unnecessary-sharing",
+                "orphan",
+                "cycle",
+                "workspace-cycle",
+                "re-export",
+                "unresolved",
+                "unused-exception",
+                "parse"
+              ]
+            },
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "off",
+                "error"
+              ]
+            }
+          },
+          "entrypoints": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "generated": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "development": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "aliases": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "colocation": {
+            "type": "object",
+            "properties": {
+              "sharedDirectories": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "ancestorImports": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "shared-only"
+                ]
+              },
+              "descendantImports": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "deny"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "exceptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "enum": [
+              "application-isolation",
+              "layer",
+              "public-api",
+              "dependency",
+              "broad-export",
+              "directory-visibility",
+              "placement",
+              "unnecessary-sharing",
+              "orphan",
+              "cycle",
+              "workspace-cycle",
+              "re-export",
+              "unresolved",
+              "unused-exception",
+              "parse"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "rule",
+          "from",
+          "to",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "external": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "additionalProperties": false
+}

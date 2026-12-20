@@ -1,0 +1,233 @@
+import { resolve, dirname, relative } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { loadConfig, type Config } from "./config.ts";
+import { Project, type Edge } from "./project.ts";
+import { parse, type Parsed } from "./source.ts";
+import { analyze, type Finding } from "./analysis.ts";
+export { defineConfig, type Config } from "./config.ts";
+export type { Finding } from "./analysis.ts";
+type Issue = { file: string; rule: "parse"; message: string };
+export type Cache = Map<string, { key: string; item: Parsed }>;
+export type Report = {
+  files: number;
+  requests: number;
+  local: number;
+  external: number;
+  unresolved: number;
+  workspaces: number;
+  findings: Finding[];
+  concentration: { target: string; consumers: number; branches: number }[];
+};
+export class Session {
+  p: Project;
+  cache: Cache;
+  issues: Issue[] = [];
+  sources = new Map<string, Edge[]>();
+  constructor(
+    root: string,
+    input: Config = loadConfig(root),
+    cache: Cache = new Map(),
+  ) {
+    this.p = new Project(root, input);
+    this.cache = cache;
+    for (const file of this.p.files) this.read(file);
+  }
+  private read(file: string, force = false) {
+    const path = resolve(this.p.root, file);
+    const info = statSync(path, { bigint: true });
+    const key =
+      info.mtimeNs + "-" + info.ctimeNs + "-" + info.ino + "-" + info.size;
+    let entry = this.cache.get(file);
+    if (force || entry?.key !== key) {
+      entry = { key, item: parse(file, readFileSync(path, "utf8")) };
+      this.cache.set(file, entry);
+    }
+    for (const message of entry.item.errors)
+      this.issues.push({ rule: "parse", file, message });
+    this.sources.set(
+      file,
+      entry.item.requests.map((r) => this.p.edge(file, r)),
+    );
+  }
+  update(files: string[]) {
+    this.issues = this.issues.filter((x) => !files.includes(x.file));
+    for (const file of files) {
+      if (!this.sources.has(file) || file.endsWith("config.ts"))
+        throw Error(
+          "Start a new session when the file inventory or configuration changes.",
+        );
+      this.read(file, true);
+    }
+    return this.check();
+  }
+  check() {
+    return this.report(
+      this.p.files,
+      [...this.sources.values()].flat(),
+      this.issues,
+    );
+  }
+  private report(files: string[], edges: Edge[], issues: Issue[]): Report {
+    const imports = new Map<string, Set<string>>();
+    let local = 0,
+      external = 0;
+    for (const e of edges) {
+      if (e.external) {
+        external++;
+        continue;
+      }
+      if (!e.to) continue;
+      local++;
+      let users = imports.get(e.to);
+      if (!users) imports.set(e.to, (users = new Set()));
+      users.add(e.from);
+    }
+    const concentration = [...imports]
+      .filter(([, users]) => users.size > 1)
+      .map(([target, users]) => ({
+        target,
+        consumers: users.size,
+        branches: new Set([...users].map(dirname)).size,
+      }))
+      .sort(
+        (a, b) => b.consumers - a.consumers || a.target.localeCompare(b.target),
+      );
+    return {
+      files: files.length,
+      requests: edges.length,
+      local,
+      external,
+      unresolved: edges.length - local - external,
+      workspaces: this.p.workspaces.size,
+      concentration,
+      findings: analyze(this.p, files, edges, issues),
+    };
+  }
+  plan() {
+    const p = this.p,
+      edges = [...this.sources.values()].flat();
+    const before = this.check();
+    let after = before,
+      positions = new Map(p.files.map((f) => [f, f])),
+      stable = false,
+      rounds = 0;
+    const risks = new Set<string>(),
+      history = new Set<string>();
+    const occupied = new Set(p.paths);
+    const reverse = new Map<string, string>();
+    const suspect = new Set(
+      before.findings
+        .filter((f) =>
+          ["parse", "unresolved", "cycle", "re-export"].includes(f.rule),
+        )
+        .flatMap((f) => f.cycle ?? [f.file]),
+    );
+    for (; rounds < 64; rounds++) {
+      reverse.clear();
+      for (const [original, file] of positions) reverse.set(file, original);
+      const next = new Map(positions);
+      const candidates = new Map<string, string[]>();
+      for (const finding of after.findings) {
+        const to = finding.destination,
+          from = finding.file,
+          id = reverse.get(from);
+        if (!to || !id) continue;
+        if (
+          suspect.has(id) ||
+          p.owner(from) !== p.owner(to) ||
+          p.generated(to) ||
+          p.fixed(to) ||
+          p.test(to) !== p.test(from)
+        ) {
+          risks.add(
+            "Review the scope or fixed inputs of " +
+              id +
+              " before moving to " +
+              to,
+          );
+          continue;
+        }
+        if (occupied.has(to) || reverse.has(to)) {
+          risks.add("Occupied destination " + to + " for " + id);
+          continue;
+        }
+        if (!candidates.has(to)) candidates.set(to, []);
+        candidates.get(to)!.push(id);
+      }
+      let changed = false;
+      for (const [to, ids] of candidates) {
+        if (ids.length !== 1) {
+          risks.add("Collision at " + to + " for " + ids.join(", "));
+          continue;
+        }
+        next.set(ids[0], to);
+        changed = true;
+      }
+      if (!changed) {
+        stable = true;
+        break;
+      }
+      const key = JSON.stringify([...next.values()]);
+      if (history.has(key)) {
+        risks.add("Repeated placement state. Review unresolved moves.");
+        break;
+      }
+      history.add(key);
+      positions = next;
+      const mapped = edges.map((e) => ({
+        ...e,
+        from: positions.get(e.from)!,
+        to: e.to ? (positions.get(e.to) ?? e.to) : undefined,
+      }));
+      after = this.report(
+        [...positions.values()].sort(),
+        mapped,
+        this.issues.map((x) => ({ ...x, file: positions.get(x.file)! })),
+      );
+    }
+    if (!stable)
+      risks.add("Simulation did not converge. Review the last proposed tree.");
+    const moves = [...positions]
+      .filter(([from, to]) => from !== to)
+      .map(([from, to]) => ({ from, to }));
+    const updates = [];
+    for (const e of edges) {
+      const source = positions.get(e.from)!,
+        target = e.to && (positions.get(e.to) ?? e.to);
+      if (!target || !e.to || (source === e.from && target === e.to)) continue;
+      if (
+        e.spec.startsWith(".") &&
+        relative(dirname(source), target) === relative(dirname(e.from), e.to)
+      )
+        continue;
+      if (!e.spec.startsWith(".") && target === e.to) continue;
+      updates.push({
+        file: e.from,
+        line: e.line,
+        spec: e.spec,
+        source,
+        target,
+      });
+    }
+    return {
+      before,
+      after,
+      moves,
+      updates,
+      stable,
+      rounds,
+      risks: [...risks],
+      tree: Object.fromEntries(positions),
+      graph: edges
+        .filter((e) => e.to)
+        .map((e) => [e.from, e.to!, e.line] as const),
+    };
+  }
+}
+export function check(root: string, input?: Config) {
+  return new Session(root, input).check();
+}
+export function plan(root: string, input?: Config) {
+  return new Session(root, input).plan();
+}
+export type Plan = ReturnType<typeof plan>;
