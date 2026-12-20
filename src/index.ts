@@ -2,7 +2,7 @@ import { resolve, dirname, relative } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { loadPolicy, type Config } from "./config.ts";
 import { Project, packageName, type Edge } from "./project.ts";
-import { parse, type Parsed } from "./source.ts";
+import { parse, type Parsed, type Reference } from "./source.ts";
 import { cyclic } from "./cycles.ts";
 import { analyze, type Finding } from "./analysis.ts";
 export { defineConfig, type Config } from "./config.ts";
@@ -30,6 +30,7 @@ export class Session {
   cache: Cache;
   issues: Issue[] = [];
   sources = new Map<string, Edge[]>();
+  references = new Map<string, Reference[]>();
   policy: Set<string>;
   /** `policyFiles` lists the files that define `input`; edits to them need a new session. */
   constructor(
@@ -58,6 +59,7 @@ export class Session {
     }
     return {
       errors: entry.item.errors,
+      references: entry.item.references,
       edges: entry.item.requests.map((r) => this.p.edge(file, r)),
     };
   }
@@ -65,6 +67,7 @@ export class Session {
     for (const error of read.errors)
       this.issues.push({ rule: "parse", file, ...error });
     this.sources.set(file, read.edges);
+    this.references.set(file, read.references);
   }
   update(paths: string[]) {
     const files = [...new Set(paths)];
