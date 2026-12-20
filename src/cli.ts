@@ -22,12 +22,14 @@ import {
 import { loadPolicy } from "./config.ts";
 import { skip } from "./project.ts";
 import { inside } from "./visibility.ts";
+import { move, prepare, verify } from "./apply.ts";
 const help = `colint [check|list|explain ID|plan|report|watch] [options]
 --root DIR    Project (default cwd)    --config FILE   TypeScript or JSON policy
 --out DIR     Reports (.colint)        --staged        Check the Git index
 --workspace DIR | --path PATH | --rule RULE | --cursor OFFSET | --limit N
 --json        Bounded JSON             --all           Explicit full output
 --fresh       Skip the parse cache     --help          Show usage
+plan --apply  Move the planned files   --dry-run       Show the changes only
 Exit status 0 clean, 1 violations, 2 execution error. Filters only change display.`;
 async function main() {
   const {
@@ -47,6 +49,8 @@ async function main() {
       json: { type: "boolean" },
       all: { type: "boolean" },
       fresh: { type: "boolean" },
+      apply: { type: "boolean" },
+      "dry-run": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
     allowPositionals: true,
@@ -59,7 +63,9 @@ async function main() {
     !["check", "plan", "report", "watch", "explain", "list"].includes(cmd) ||
     extra.length ||
     (cmd === "explain") !== !!id ||
-    (o.staged && cmd !== "check")
+    (o.staged && cmd !== "check") ||
+    (o.apply && cmd !== "plan") ||
+    (o["dry-run"] && !o.apply)
   )
     throw Error(help);
   const root = resolve(o.root ?? "."),
@@ -127,7 +133,11 @@ async function main() {
     if (f.cycle) lines.push(f.cycle.join(" → "));
     return lines;
   }
-  function show(result: Report, info: Record<string, unknown> = {}) {
+  function show(
+    result: Report,
+    info: Record<string, unknown> = {},
+    reserve = 0,
+  ) {
     const start = id ? 0 : cursor;
     const filtered = result.findings.filter(
       (f) =>
@@ -149,7 +159,7 @@ async function main() {
       counts,
       report,
     };
-    let used = Buffer.byteLength(JSON.stringify(meta)) + 320;
+    let used = Buffer.byteLength(JSON.stringify(meta)) + 320 + reserve;
     for (const f of filtered.slice(start, o.all ? undefined : start + limit)) {
       const cost =
         Buffer.byteLength(o.json ? JSON.stringify(f) : render(f).join("\n")) +
@@ -212,20 +222,27 @@ async function main() {
   if (!o.fresh && !o.staged && existsSync(cacheFile)) {
     try {
       const saved = JSON.parse(readFileSync(cacheFile, "utf8"));
-      if (saved.root === root && saved.format === 3)
+      if (saved.root === root && saved.format === 4)
         for (const [key, value] of saved.entries) cache.set(key, value);
     } catch {}
   }
   function session(dir: string, policy = loadPolicy(dir, o.config)) {
     return new Session(dir, policy.config, cache, policy.files);
   }
-  function publish(r: Report, plan?: Plan, page?: string) {
+  function publish(
+    r: Report,
+    plan?: Plan,
+    page?: string,
+    extra: [string, unknown][] = [],
+    info: Record<string, unknown> = {},
+    reserve = 0,
+  ) {
     const generation = randomUUID();
-    const files: [string, unknown][] = [];
+    const files: [string, unknown][] = [...extra];
     if (page) files.push(["report.html", page]);
     if (plan) files.push(["plan.json", { generation, ...plan }]);
     if (!o.staged)
-      files.push(["cache.json", { format: 3, root, entries: [...cache] }]);
+      files.push(["cache.json", { format: 4, root, entries: [...cache] }]);
     files.push(["report.json", { generation, root, staged: !!o.staged, ...r }]);
     save(files);
     show(
@@ -239,7 +256,8 @@ async function main() {
             risks: plan.risks.length,
             plan: join(out, "plan.json"),
           }
-        : {},
+        : info,
+      reserve,
     );
     process.exitCode = r.findings.length ? 1 : 0;
   }
@@ -353,6 +371,158 @@ async function main() {
         edits.clear();
       }, 35);
     });
+    return;
+  }
+  if (o.apply) {
+    const saved = (file: string) => {
+      try {
+        return JSON.parse(readFileSync(join(out, file), "utf8"));
+      } catch {
+        throw Error("Cannot read " + file + ". Run colint plan first.");
+      }
+    };
+    const current = saved("report.json"),
+      proposal = saved("plan.json");
+    if (current.root !== root)
+      throw Error("Report belongs to a different root");
+    if (current.generation !== proposal.generation)
+      throw Error(
+        "The plan generation is not the report generation. Run colint plan again.",
+      );
+    const before = session(root);
+    const fresh = before.plan();
+    // The generation proves that no check ran after the plan, but only a new
+    // simulation proves that no file or policy changed after it.
+    if (
+      JSON.stringify([fresh.moves, fresh.risks]) !==
+      JSON.stringify([proposal.moves, proposal.risks])
+    )
+      throw Error(
+        "The files or the policy changed after the plan. Run colint plan again.",
+      );
+    const { applied, skipped, edits, reviews } = prepare(
+      before,
+      fresh.moves,
+      fresh.risks,
+    );
+    const dry = !!o["dry-run"];
+    const result = { moves: applied, skipped, edits, reviews };
+    const lines = [
+      ...applied.map((m) => "Move " + m.from + " → " + m.to),
+      ...skipped.map((m) => "Skip " + m.from + " → " + m.to + ". " + m.risk),
+      ...edits.map(
+        (e) =>
+          "Edit " +
+          (dry ? e.file : e.path) +
+          ":" +
+          e.line +
+          " " +
+          e.spec +
+          " → " +
+          e.next,
+      ),
+      ...reviews.map(
+        (r) =>
+          "Review " +
+          (dry ? r.file : r.path) +
+          ":" +
+          r.line +
+          " " +
+          r.spec +
+          ". " +
+          r.reason,
+      ),
+    ];
+    const summary = {
+      moved: applied.length,
+      skipped: skipped.length,
+      edits: edits.length,
+      reviews: reviews.length,
+    };
+    const budget = 4000;
+    const bounded = (list: string[]) => {
+      const page: string[] = [];
+      let used = 0;
+      for (const line of list) {
+        used += Buffer.byteLength(line) + 1;
+        if (!o.all && used > budget) break;
+        page.push(line);
+      }
+      return page;
+    };
+    if (dry) {
+      if (o.json) {
+        const json = JSON.stringify({ ...summary, ...result });
+        console.log(
+          o.all || Buffer.byteLength(json) <= 7950
+            ? json
+            : JSON.stringify({
+                ...summary,
+                truncated: true,
+                lines: bounded(lines),
+              }),
+        );
+        return;
+      }
+      const page = bounded(lines);
+      console.log(
+        [
+          "Dry run. Colint changed no file.",
+          ...page,
+          ...(page.length < lines.length
+            ? [lines.length - page.length + " more lines. Use --all."]
+            : []),
+          Object.entries(summary)
+            .map(([k, v]) => k + " " + v)
+            .join(" | "),
+        ].join("\n"),
+      );
+      return;
+    }
+    move(root, applied, edits);
+    for (const m of applied) cache.delete(m.from);
+    const after = session(root);
+    const changed = verify(before, after, applied);
+    lines.push(
+      ...changed.map(
+        (c) =>
+          "Changed target " +
+          c.path +
+          ":" +
+          c.line +
+          " " +
+          c.spec +
+          " reaches " +
+          (c.actual ?? "no file") +
+          ", not " +
+          c.expected,
+      ),
+    );
+    const page = o.json ? [] : bounded(lines);
+    if (!o.json)
+      console.log(
+        [
+          ...page,
+          ...(page.length < lines.length
+            ? [
+                lines.length -
+                  page.length +
+                  " more lines in " +
+                  join(out, "apply.json"),
+              ]
+            : []),
+        ].join("\n"),
+      );
+    const report = after.check();
+    publish(
+      report,
+      undefined,
+      undefined,
+      [["apply.json", { ...result, changed }]],
+      { ...summary, changed: changed.length, apply: join(out, "apply.json") },
+      budget,
+    );
+    if (changed.length) process.exitCode = 1;
     return;
   }
   const s = session(root);
