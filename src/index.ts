@@ -5,8 +5,10 @@ import { Project, packageName, type Edge } from "./project.ts";
 import { parse, type Parsed, type Reference } from "./source.ts";
 import { cyclic } from "./cycles.ts";
 import { analyze, type Finding } from "./analysis.ts";
+import { rewrite, type Move, type Risk } from "./apply.ts";
 export { defineConfig, type Config } from "./config.ts";
 export type { Finding } from "./analysis.ts";
+export type { Move, Risk } from "./apply.ts";
 type Issue = {
   file: string;
   rule: "parse";
@@ -25,8 +27,6 @@ export type Report = {
   findings: Finding[];
   concentration: { target: string; consumers: number; branches: number }[];
 };
-/** `files` lists the original paths that the risk covers; an empty list covers the whole plan. */
-export type Risk = { message: string; files: string[] };
 export class Session {
   p: Project;
   cache: Cache;
@@ -199,7 +199,7 @@ export class Session {
         if (!candidates.has(to)) candidates.set(to, []);
         candidates.get(to)!.push({ id, note: finding.note });
       }
-      let changed = false;
+      const chosen = new Map<string, string | undefined>();
       for (const [to, ids] of candidates) {
         if (ids.length !== 1) {
           risk(
@@ -209,10 +209,54 @@ export class Session {
           continue;
         }
         next.set(ids[0].id, to);
-        if (ids[0].note) notes.set(ids[0].id, ids[0].note);
-        else notes.delete(ids[0].id);
-        changed = true;
+        chosen.set(ids[0].id, ids[0].note);
       }
+      const stay = (ids: string[]) => {
+        for (const id of ids) next.set(id, positions.get(id)!);
+      };
+      // An extensionless specifier that reaches another file first after a
+      // move changes what the code runs, so the planner proposes no such move.
+      for (;;) {
+        const moves: Move[] = [...next]
+          .filter(([from, to]) => from !== to)
+          .map(([from, to]) => ({ from, to }));
+        const clashes = rewrite(this, moves).reviews.filter((r) => r.shadow);
+        const fresh = (id: string) => next.get(id) !== positions.get(id);
+        let held = false;
+        for (const r of clashes) {
+          const culprits = r.holds.some(fresh)
+            ? r.holds.filter(fresh)
+            : r.shadow!.involved.filter(fresh);
+          for (const id of culprits) {
+            risk(
+              "Shadowed destination " +
+                next.get(id) +
+                " for " +
+                id +
+                ". At " +
+                r.file +
+                ":" +
+                r.line +
+                " " +
+                r.spec +
+                ": " +
+                r.reason,
+              [id],
+            );
+            stay([id]);
+            held = true;
+          }
+        }
+        if (!held) break;
+      }
+      let changed = false;
+      for (const [id, to] of next)
+        if (to !== positions.get(id)) {
+          changed = true;
+          const note = chosen.get(id);
+          if (note) notes.set(id, note);
+          else if (chosen.has(id)) notes.delete(id);
+        }
       if (!changed) {
         stable = true;
         break;

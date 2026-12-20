@@ -239,7 +239,12 @@ test("apply rewrites mock paths and URL paths of moved files", (t) => {
     'import { vi } from "vitest"; vi.mock("./format.ts"); import "./page.ts";',
   );
 });
-test("apply keeps back a move that makes an extensionless import reach another file", (t) => {
+const planned = (root: string) =>
+  JSON.parse(read(root, ".colint/plan.json")) as {
+    moves: { from: string; to: string; subject?: string }[];
+    risks: { message: string; files: string[] }[];
+  };
+test("plan never proposes a destination that an extensionless import reaches through another file", (t) => {
   const root = project(t, {
     "colint.config.json": '{"entrypoints":["src/main.ts"]}',
     "src/main.ts": 'import "./cart/page.ts"; import "./shop/page.ts";',
@@ -250,18 +255,20 @@ test("apply keeps back a move that makes an extensionless import reach another f
     "src/shop/card.tsx": "export {}",
     "src/util/card.ts": "export {}",
   });
-  const plan = run(root, "plan");
-  assert.equal(plan.status, 1);
-  const r = run(root, "plan", "--apply");
-  assert.match(
-    r.out,
-    /Skip src\/lib\/guide\.tsx → src\/cart\/guide\.tsx\. Cannot rewrite src\/cart\/page\.ts:1 \.\.\/lib\/guide/,
+  assert.equal(run(root, "plan").status, 1);
+  const { moves, risks } = planned(root);
+  assert.deepEqual(moves, []);
+  assert.deepEqual(
+    risks.map((r) => [r.files, r.message.split(".")[0]]),
+    [
+      [["src/lib/guide.tsx"], "Shadowed destination src/cart/guide"],
+      [["src/util/card.ts"], "Shadowed destination src/shop/card"],
+    ],
   );
   assert.match(
-    r.out,
-    /Skip src\/util\/card\.ts → src\/shop\/card\.ts\. Cannot rewrite src\/shop\/page\.ts:1 \.\/card/,
+    risks[0].message,
+    /At src\/cart\/page\.ts:1 \.\.\/lib\/guide: The specifier \.\/guide reaches src\/cart\/guide\.ts before src\/cart\/guide\.tsx/,
   );
-  assert.doesNotMatch(r.out, /Changed target/);
-  assert.equal(read(root, "src/lib/guide.tsx"), "export {}");
-  assert.equal(read(root, "src/util/card.ts"), "export {}");
+  const r = run(root, "plan", "--apply", "--dry-run");
+  assert.doesNotMatch(r.out, /Cannot rewrite/);
 });
