@@ -1,4 +1,5 @@
 import { relative, resolve } from "node:path";
+import { locate, real } from "./paths.ts";
 import { statSync } from "node:fs";
 import { Project, group } from "./project.ts";
 import { loadConfig, matches } from "./config.ts";
@@ -36,7 +37,8 @@ function create(context: any): Record<string, (node: any) => void> {
   } catch {}
   if (!directory)
     return policyError(context, "Root " + dir + " is not a directory.");
-  const file = relative(dir, context.filename);
+  const base = real(dir);
+  const file = relative(base, locate(base, context.filename));
   if (file.startsWith("../")) return {};
   const key = JSON.stringify([dir, config]);
   if (!active || active.key !== key || Date.now() - active.time > 5000) {

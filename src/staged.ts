@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, relative, isAbsolute } from "node:path";
+import { locate, real } from "./paths.ts";
 function alive(pid: number) {
   try {
     process.kill(pid, 0);
@@ -41,7 +42,9 @@ export function staged<T>(
   if (execFileSync("git", ["ls-files", "--unmerged", "-z"], opts))
     throw Error("Resolve merge conflicts before checking staged changes.");
   sweep();
-  const dir = mkdtempSync(join(tmpdir(), "colint-index-" + process.pid + "-"));
+  const dir = real(
+    mkdtempSync(join(tmpdir(), "colint-index-" + process.pid + "-")),
+  );
   try {
     // The written tree is what a commit records, so it omits intent-to-add entries.
     const tree = execFileSync("git", ["write-tree"], opts).trim();
@@ -74,7 +77,8 @@ export function staged<T>(
       const target = execFileSync("git", ["cat-file", "blob", sha], opts);
       // A link into the repository must read the staged copy, and a relative
       // link out of it must still reach the same file from the snapshot.
-      const original = resolve(root, dirname(path), target),
+      const named = resolve(root, dirname(path), target),
+        original = locate(root, named),
         outside = relative(root, original).startsWith("..");
       mkdirSync(dirname(join(dir, path)), { recursive: true });
       symlinkSync(
@@ -82,7 +86,7 @@ export function staged<T>(
           ? isAbsolute(target)
             ? target
             : original
-          : isAbsolute(target)
+          : isAbsolute(target) || original !== named
             ? join(dir, relative(root, original))
             : target,
         join(dir, path),
@@ -99,7 +103,7 @@ export function staged<T>(
       if (existsSync(join(root, deps)) && !existsSync(join(dir, deps)))
         symlinkSync(join(root, deps), join(dir, deps), "dir");
     }
-    const rel = config ? relative(root, resolve(config)) : undefined;
+    const rel = config ? relative(root, locate(root, config)) : undefined;
     return fn(dir, rel && !rel.startsWith("..") ? join(dir, rel) : config);
   } finally {
     rmSync(dir, { recursive: true, force: true });
