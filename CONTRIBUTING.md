@@ -24,6 +24,7 @@ npm run check:package
 
 - Add a test for each change in behavior.
 - Update the related file in `docs/`.
+- If you change how Colint reads paths, start the [macOS workflow](.github/workflows/macos.yml) on your branch. Pull requests run only on Linux.
 - Use a [Conventional Commits](https://www.conventionalcommits.org) title, for example `fix(placement): keep the test with its subject`. The release notes use the titles of the pull requests.
 
 ## Release
@@ -31,7 +32,8 @@ npm run check:package
 This section is for maintainers.
 
 1. Run `npm version minor --no-git-tag-version`, or use `patch`. Merge the change through a pull request.
-2. Get the new `main` branch and push the tag:
+2. Make sure that the macOS workflow passed on `main`. The release does not wait for it.
+3. Get the new `main` branch and push the tag:
 
    ```sh
    git switch main && git pull
