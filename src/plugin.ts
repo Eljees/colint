@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { Project, group } from "./project.ts";
 import { loadConfig, matches } from "./config.ts";
 import {
+  assets,
   literal,
   callArgument,
   resolutionMode,
@@ -84,11 +85,25 @@ function create(context: any): Record<string, (node: any) => void> {
       context.report({ node, message: "[policy] " + (err as Error).message });
       return;
     }
+    show(node, d);
+  }
+  function show(node: any, d: Diagnostics) {
     for (const f of d.findings)
       context.report({
         node,
         message: "[" + f.rule + "] " + f.message + " Target " + f.target,
       });
+  }
+  function use(n: any) {
+    const asset = assets(n);
+    for (const node of asset?.nodes ?? []) {
+      const spec = literal(node);
+      if (spec === undefined) continue;
+      const d = new Diagnostics(p);
+      for (const to of p.referenced(file, { ...asset!, spec }))
+        d.development({ from: file, to, line: 1, column: 1, spec });
+      show(node, d);
+    }
   }
   return {
     ImportDeclaration: (n: any) =>
@@ -118,7 +133,11 @@ function create(context: any): Record<string, (node: any) => void> {
       visit(n.expression, true, n.parent?.importKind === "type"),
     TSImportType: (n: any) =>
       visit(n.source ?? n.argument, importTypeMode(n) ?? commonjs, true),
-    CallExpression: (n: any) => visit(callArgument(n), true),
+    CallExpression: (n: any) => {
+      visit(callArgument(n), true);
+      use(n);
+    },
+    NewExpression: use,
   };
 }
 export default {

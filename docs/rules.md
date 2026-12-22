@@ -24,7 +24,7 @@ This rule requires a declaration of each imported workspace. Production can use 
 
 ## `development-import`
 
-This rule reports a production file that imports a test or development file. The finding gives the two files and the line. An import from a test or development file is not a finding. A dynamic import is a finding, because production loads the file at run time. A type-only import is a finding, because it makes a production type depend on test code. The rule does not check `new URL` paths.
+This rule reports a production file that imports a test or development file. The finding gives the two files and the line. An import from a test or development file is not a finding. A dynamic import is a finding, because production loads the file at run time. A type-only import is a finding, because it makes a production type depend on test code. The rule also checks a file that a static `new URL(path, import.meta.url)` or an `import.meta.glob` pattern names. A negated pattern in the same `import.meta.glob` call, such as `!./pages/*.test.ts`, removes its files.
 
 Move the code that production needs to a production module. For an intended seam, such as a demo mode that runs a fake store, use an exception with a reason. The exception hides one edge, and `unused-exception` reports it when the import goes.
 

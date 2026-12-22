@@ -100,7 +100,13 @@ export class Session {
   private uses(): Use[] {
     return [...this.references].flatMap(([from, list]) =>
       list.flatMap((r) =>
-        this.p.referenced(from, r).map((to) => ({ from, to })),
+        this.p.referenced(from, r).map((to) => ({
+          from,
+          to,
+          line: r.line,
+          column: r.column,
+          spec: r.spec!,
+        })),
       ),
     );
   }
@@ -343,6 +349,7 @@ export class Session {
         mapped,
         this.issues.map((x) => ({ ...x, file: positions.get(x.file)! })),
         uses.map((u) => ({
+          ...u,
           from: positions.get(u.from)!,
           to: positions.get(u.to) ?? u.to,
         })),

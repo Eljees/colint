@@ -81,6 +81,21 @@ export class Diagnostics {
     this.used.add(idx);
     return true;
   }
+  development({ from: file, to: target, line, column, spec }: Use) {
+    if (this.p.dev(file) || !this.p.dev(target)) return;
+    this.add(
+      {
+        file,
+        target,
+        line,
+        column,
+        rule: "development-import",
+        message:
+          "Production code imports a test or development file. Move the code that production needs to a production module.",
+      },
+      spec,
+    );
+  }
   edge(e: Edge) {
     if (e.external) return;
     const { from: file, to, line, column, spec } = e;
@@ -183,13 +198,7 @@ export class Diagnostics {
       });
       return;
     }
-    if (!p.dev(file) && p.dev(to))
-      report({
-        ...at,
-        rule: "development-import",
-        message:
-          "Production code imports a test or development file. Move the code that production needs to a production module.",
-      });
+    this.development({ from: file, to, line, column, spec });
     // A generator, not the team, chooses where a generated file lives.
     if (
       this.p.owner(file) === this.p.owner(to) &&
@@ -205,7 +214,13 @@ export class Diagnostics {
   }
 }
 /** A file that names a different file outside the module graph. */
-export type Use = { from: string; to: string };
+export type Use = {
+  from: string;
+  to: string;
+  line: number;
+  column: number;
+  spec: string;
+};
 export function analyze(
   p: Project,
   files: string[],
@@ -225,7 +240,8 @@ export function analyze(
     });
   for (const issue of issues) d.add(issue);
   // A test does not prove that production needs a module.
-  const counts = ({ from, to }: Use) => !p.dev(from) || p.dev(to);
+  const counts = ({ from, to }: Pick<Use, "from" | "to">) =>
+    !p.dev(from) || p.dev(to);
   const outgoing = new Map<string, Set<string>>();
   for (const e of edges) {
     d.edge(e);
@@ -240,7 +256,10 @@ export function analyze(
     if (!list) inbound.set(e.to, (list = new Set()));
     list.add(e.from);
   }
-  for (const r of references) if (counts(r)) used.add(r.to);
+  for (const r of references) {
+    d.development(r);
+    if (counts(r)) used.add(r.to);
+  }
   // The planner moves one level of consumers per round, so a module whose
   // consumers all move into one folder follows them in a later round and the
   // folder does not stay with one module.
