@@ -1,6 +1,6 @@
 # Implementation and limits
 
-Oxc parses JS, JSX, TS and TSX, including module variants. The resolver uses TypeScript paths, configured aliases, extension substitution and workspace package exports. The checker reads static imports, exports, type queries, literal dynamic imports, simple string concatenation, `require` and `require.resolve`. It does not execute bundler plugins. A shadowed `require` can produce a finding. Use source exports or map build-only entry points explicitly. Package conditions can differ from a custom runtime.
+Oxc parses JS, JSX, TS and TSX, including module variants. The resolver uses TypeScript paths, configured aliases, extension substitution and workspace package exports. The checker reads static imports, exports, type queries, literal dynamic imports, simple string concatenation, `require`, `require.resolve` and `import.meta.resolve`. It does not execute bundler plugins. A shadowed `require` can produce a finding. Use source exports or map build-only entry points explicitly. Package conditions can differ from a custom runtime.
 
 The CLI scans tracked and nonignored files in a Git root. Outside Git it walks the directory. It skips dependency, cache and common output directories. The parse cache uses file identity, size and timestamps. Use `--fresh` to bypass it.
 

@@ -218,6 +218,24 @@ test("apply moves tracked files with Git and untracked files on disk", (t) => {
   assert.match(status, /^\?\? src\/cart\/extra\.ts$/m);
   assert.match(status, /^ M src\/cart\/page\.ts$/m);
 });
+test("apply rewrites import.meta.resolve paths and keeps package names", (t) => {
+  const root = project(t, {
+    ...simple,
+    "src/lib/format.ts":
+      'export const format = [import.meta.resolve("./size.ts"), import.meta.resolve("node:fs")];',
+    "src/lib/size.ts": "export const size = 1;",
+    "src/cart/size.ts": 'import { size } from "../lib/size.ts"; size;',
+    "src/shop/size.ts": 'import { size } from "../lib/size.ts"; size;',
+  });
+  run(root, "plan");
+  const r = run(root, "plan", "--apply");
+  assert.match(r.out, /^skipped 0$/m);
+  assert.match(r.out, /^reviews 0$/m);
+  assert.equal(
+    read(root, "src/cart/format.ts"),
+    'export const format = [import.meta.resolve("../shared/size.ts"), import.meta.resolve("node:fs")];',
+  );
+});
 test("apply rewrites mock paths and URL paths of moved files", (t) => {
   const root = project(t, {
     ...simple,

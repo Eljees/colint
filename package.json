@@ -1,6 +1,6 @@
 {
   "name": "@dannyfranca/colint",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Check module boundaries and file ownership in JavaScript and TypeScript projects.",
   "keywords": [
     "architecture",

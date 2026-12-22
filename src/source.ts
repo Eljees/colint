@@ -49,14 +49,26 @@ export function literal(node: any): string | undefined {
     if (a !== undefined && b !== undefined) return a + b;
   }
 }
-export function callArgument(n: any) {
+const meta = (n: any, name: string) =>
+  n?.type === "MemberExpression" &&
+  !n.computed &&
+  n.property?.name === name &&
+  n.object?.type === "MetaProperty" &&
+  n.object.meta?.name === "import";
+/** The specifier node of `require`, `require.resolve` and `import.meta.resolve`. */
+export function callRequest(
+  n: any,
+): { node: any; require: boolean } | undefined {
   const c = bare(n.callee);
+  const node = n.arguments[0];
+  if (!node) return;
+  if (meta(c, "resolve")) return { node, require: false };
   if (
     c?.name === "require" ||
     (bare(c?.object)?.name === "require" &&
       (c.computed ? literal(c.property) : c.property?.name) === "resolve")
   )
-    return n.arguments[0];
+    return { node, require: true };
 }
 const key = (n: any) => n?.name ?? n?.value;
 /** TypeScript lets a type import choose its resolution mode; `undefined` keeps the file default. */
@@ -96,12 +108,6 @@ const runner = (c: any) =>
   !c.computed &&
   ["vi", "jest"].includes(bare(c.object)?.name) &&
   mocks.has(c.property?.name);
-const meta = (n: any, name: string) =>
-  n?.type === "MemberExpression" &&
-  !n.computed &&
-  n.property?.name === name &&
-  n.object?.type === "MetaProperty" &&
-  n.object.meta?.name === "import";
 /** The path nodes of `new URL(path, import.meta.url)` and `import.meta.glob`. */
 export function assets(n: any):
   | {
@@ -281,8 +287,12 @@ export function parse(file: string, source: string): Parsed {
           span(n.expression),
         ).require = true;
       if (n.type === "CallExpression") {
-        const a = callArgument(n);
-        if (a) add(a.start, literal(a), span(a)).require = true;
+        const call = callRequest(n);
+        if (call) {
+          const { node, require } = call;
+          const r = add(node.start, literal(node), span(node));
+          if (require) r.require = true;
+        }
         const c = bare(n.callee);
         if (runner(c) && n.arguments[0]?.type !== "ImportExpression")
           refer("mock", n.arguments[0]);

@@ -6,7 +6,7 @@ import { loadConfig, matches } from "./config.ts";
 import {
   assets,
   literal,
-  callArgument,
+  callRequest,
   resolutionMode,
   importTypeMode,
 } from "./source.ts";
@@ -134,7 +134,8 @@ function create(context: any): Record<string, (node: any) => void> {
     TSImportType: (n: any) =>
       visit(n.source ?? n.argument, importTypeMode(n) ?? commonjs, true),
     CallExpression: (n: any) => {
-      visit(callArgument(n), true);
+      const call = callRequest(n);
+      if (call) visit(call.node, call.require);
       use(n);
     },
     NewExpression: use,

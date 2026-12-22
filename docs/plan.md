@@ -24,7 +24,7 @@ Apply changes each specifier that a move breaks, in all files of the project. A 
 - A `tsconfig` path alias, a configured alias, a package `exports` specifier and a package `imports` specifier (`#name`) keep their prefix.
 - The extension rule stays the same: no extension, a `.ts` extension, a `.js` extension for a TypeScript file, or a directory with an `index` file.
 
-Apply changes static imports, re-exports, `import type`, `export type`, `import()` and `require()` with a string literal, `vi.mock` and `jest.mock` paths, and `new URL(path, import.meta.url)` paths. Then Git moves each tracked file with `git mv`, so `git status` shows a rename. Apply moves an untracked file or a file outside Git on the disk. It removes the directories that the moves make empty.
+Apply changes static imports, re-exports, `import type`, `export type`, `import()`, `require()`, `require.resolve()` and `import.meta.resolve()` with a string literal, `vi.mock` and `jest.mock` paths, and `new URL(path, import.meta.url)` paths. Then Git moves each tracked file with `git mv`, so `git status` shows a rename. Apply moves an untracked file or a file outside Git on the disk. It removes the directories that the moves make empty.
 
 Apply does not make a move in these conditions. It lists each move that it does not make, with the reason, as a `Skip` line:
 
