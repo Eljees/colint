@@ -18,6 +18,8 @@ export type Request = {
 export type Reference = {
   kind: "mock" | "url" | "glob";
   spec?: string;
+  /** The negated patterns of the same `import.meta.glob` call. They filter all its patterns. */
+  except?: string[];
   line: number;
   column: number;
   range?: [number, number];
@@ -100,6 +102,30 @@ const meta = (n: any, name: string) =>
   n.property?.name === name &&
   n.object?.type === "MetaProperty" &&
   n.object.meta?.name === "import";
+/** The path nodes of `new URL(path, import.meta.url)` and `import.meta.glob`. */
+export function assets(n: any):
+  | {
+      kind: "url" | "glob";
+      nodes: any[];
+      except?: string[];
+    }
+  | undefined {
+  const c = bare(n.callee);
+  if (n.type === "NewExpression")
+    return c?.name === "URL" && meta(bare(n.arguments[1]), "url")
+      ? { kind: "url", nodes: [n.arguments[0]] }
+      : undefined;
+  if (n.type !== "CallExpression" || !meta(c, "glob")) return;
+  const a = bare(n.arguments[0]);
+  const nodes = (a?.type === "ArrayExpression" ? a.elements : [a]).filter(
+    Boolean,
+  );
+  const except = nodes.flatMap((x: any) => {
+    const spec = literal(x);
+    return spec?.startsWith("!") ? [spec.slice(1)] : [];
+  });
+  return { kind: "glob", nodes, ...(except.length && { except }) };
+}
 export function parse(file: string, source: string): Parsed {
   const p = parseSync(file, source);
   const requests: Request[] = [];
@@ -213,9 +239,10 @@ export function parse(file: string, source: string): Parsed {
     }
   }
   statements(p.program.body as any[], false);
-  function refer(kind: Reference["kind"], node: any) {
+  function refer(kind: Reference["kind"], node: any, except?: string[]) {
     if (!node) return;
     const r: Reference = { kind, ...position(node.start) };
+    if (except) r.except = except;
     const spec = literal(node),
       range = span(node);
     if (spec !== undefined) r.spec = spec;
@@ -259,18 +286,9 @@ export function parse(file: string, source: string): Parsed {
         const c = bare(n.callee);
         if (runner(c) && n.arguments[0]?.type !== "ImportExpression")
           refer("mock", n.arguments[0]);
-        if (meta(c, "glob")) {
-          const a = bare(n.arguments[0]);
-          for (const x of a?.type === "ArrayExpression" ? a.elements : [a])
-            refer("glob", x);
-        }
       }
-      if (
-        n.type === "NewExpression" &&
-        bare(n.callee)?.name === "URL" &&
-        meta(bare(n.arguments[1]), "url")
-      )
-        refer("url", n.arguments[0]);
+      const asset = assets(n);
+      for (const x of asset?.nodes ?? []) refer(asset!.kind, x, asset!.except);
       for (const k in n) if (typeof n[k] === "object") visit(n[k]);
     }
     visit(p.program);

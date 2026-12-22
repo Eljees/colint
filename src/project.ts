@@ -414,17 +414,22 @@ export class Project {
     return this.paths.has(path) && !/\.[mc]?jsx?$/.test(path);
   }
   /** The other files that `new URL(path, import.meta.url)` and `import.meta.glob` name. */
-  referenced(from: string, r: Reference): string[] {
+  referenced(
+    from: string,
+    r: Pick<Reference, "kind" | "spec" | "except">,
+  ): string[] {
     if (r.kind === "mock" || !r.spec?.startsWith(".")) return [];
     const dir = dirname(from);
     if (r.kind === "url") {
       const path = join(dir, r.spec.replace(/[?#].*$/, ""));
       return path !== from && this.paths.has(path) ? [path] : [];
     }
-    const pattern = normalize(r.spec);
-    return this.files.filter(
-      (f) => f !== from && matches(relative(dir, f), [pattern]),
-    );
+    const pattern = normalize(r.spec),
+      except = r.except?.map(normalize);
+    return [...this.paths].filter((f) => {
+      const path = relative(dir, f);
+      return f !== from && matches(path, [pattern]) && !matches(path, except);
+    });
   }
   edge(from: string, request: Request): Edge {
     const e: Edge = { ...request, from };

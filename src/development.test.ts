@@ -156,6 +156,50 @@ import.meta.glob("./unused-*.ts")`,
     ["src/other.ts", "src/unused-fake.ts"],
   );
 });
+test("a static URL or a glob in production that names a development file is a finding", (t) => {
+  const files = {
+    "src/main.ts": `new Worker(new URL("./job-fake.ts?worker", import.meta.url))
+import.meta.glob("./cases/*.{ts,json}")
+import.meta.glob(["./pages/*.ts", "!./pages/*.test.ts"])
+new URL("./job.ts", import.meta.url)`,
+    "src/job.ts": "",
+    "src/job-fake.ts": "",
+    "src/cases/one.ts": "",
+    "src/cases/one-fake.ts": "",
+    "src/pages/home.ts": "",
+    "src/pages/home.test.ts": `new URL("../job-fake.ts", import.meta.url)
+import.meta.glob("../cases/*.ts")`,
+  };
+  assert.deepEqual(rows(project(t, files), "development-import", fakes), [
+    ["src/main.ts", 1, "src/job-fake.ts"],
+    ["src/main.ts", 2, "src/cases/one-fake.ts"],
+  ]);
+  const cfg: Config = {
+    ...fakes,
+    exceptions: [
+      {
+        rule: "development-import",
+        from: "src/main.ts",
+        to: "src/job-fake.ts",
+        reason: "The demo mode runs the job of the tests.",
+      },
+    ],
+  };
+  assert.deepEqual(rows(project(t, files), "development-import", cfg), [
+    ["src/main.ts", 2, "src/cases/one-fake.ts"],
+  ]);
+});
+test("a file that a glob excludes is not used", (t) => {
+  const root = project(t, {
+    "src/main.ts": 'import.meta.glob(["./pages/*.ts", "!./pages/hidden.ts"])',
+    "src/pages/home.ts": "",
+    "src/pages/hidden.ts": "",
+  });
+  assert.deepEqual(
+    rows(root, "orphan", fakes).map(([file]) => file),
+    ["src/pages/hidden.ts"],
+  );
+});
 test("a file in a manifest script is an entry point", (t) => {
   const root = project(t, {
     "apps/shop/package.json":

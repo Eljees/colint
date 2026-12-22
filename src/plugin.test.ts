@@ -192,7 +192,10 @@ test("the CLI and Oxlint report the same production imports of test files", (t) 
 import type { Store } from "./store-fake.ts"
 export { store } from "./store-fake.ts"
 import("./store-fake.ts")
-require("./store-fake.ts")`,
+require("./store-fake.ts")
+new URL("./store-fake.ts", import.meta.url)
+new URL("./clock-fake.ts", import.meta.url)
+import.meta.glob(["./*.ts", "!./{clock-fake,*.test}.ts"])`,
     "src/main.test.ts": 'import "./store-fake.ts"',
     "src/clock-fake.ts": "",
     "src/store-fake.ts": "export type Store = 1; export const store = 1",
@@ -206,7 +209,7 @@ require("./store-fake.ts")`,
   const found = check(root).findings.map((f) => [f.rule, f.file, f.line]);
   assert.deepEqual(
     found,
-    [2, 3, 4, 5].map((n) => ["development-import", "src/main.ts", n]),
+    [2, 3, 4, 5, 6, 8].map((n) => ["development-import", "src/main.ts", n]),
   );
   assert.deepEqual(
     lines.sort((a: any, b: any) => a[2] - b[2]),
