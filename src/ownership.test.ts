@@ -112,7 +112,7 @@ test("development files are not production consumers", (t) => {
     "src/helper.ts": "",
   });
   assert.deepEqual(
-    check(root)
+    check(root, { entrypoints: ["scripts/build.ts"] })
       .findings.filter((f) => f.rule === "orphan")
       .map((f) => f.file),
     ["src/helper.ts"],

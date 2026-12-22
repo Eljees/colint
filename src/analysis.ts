@@ -183,6 +183,13 @@ export class Diagnostics {
       });
       return;
     }
+    if (!p.dev(file) && p.dev(to))
+      report({
+        ...at,
+        rule: "development-import",
+        message:
+          "Production code imports a test or development file. Move the code that production needs to a production module.",
+      });
     // A generator, not the team, chooses where a generated file lives.
     if (
       this.p.owner(file) === this.p.owner(to) &&
@@ -197,11 +204,14 @@ export class Diagnostics {
       });
   }
 }
+/** A file that names a different file outside the module graph. */
+export type Use = { from: string; to: string };
 export function analyze(
   p: Project,
   files: string[],
   edges: Edge[],
   issues: Data[] = [],
+  references: Use[] = [],
 ) {
   const d = new Diagnostics(p);
   const used = new Set<string>();
@@ -214,6 +224,8 @@ export function analyze(
         "Replace the unrestricted wildcard with named or scoped exports.",
     });
   for (const issue of issues) d.add(issue);
+  // A test does not prove that production needs a module.
+  const counts = ({ from, to }: Use) => !p.dev(from) || p.dev(to);
   const outgoing = new Map<string, Set<string>>();
   for (const e of edges) {
     d.edge(e);
@@ -221,13 +233,14 @@ export function analyze(
     let targets = outgoing.get(e.from);
     if (!targets) outgoing.set(e.from, (targets = new Set()));
     targets.add(e.to);
-    if (p.dev(e.from) && !p.dev(e.to)) continue;
+    if (!counts({ from: e.from, to: e.to })) continue;
     used.add(e.to);
     if (p.owner(e.from) !== p.owner(e.to)) continue;
     let list = inbound.get(e.to);
     if (!list) inbound.set(e.to, (list = new Set()));
     list.add(e.from);
   }
+  for (const r of references) if (counts(r)) used.add(r.to);
   // The planner moves one level of consumers per round, so a module whose
   // consumers all move into one folder follows them in a later round and the
   // folder does not stay with one module.
@@ -287,12 +300,13 @@ export function analyze(
   for (const file of files) {
     if (p.fixed(file)) continue;
     const consumers = [...(inbound.get(file) ?? [])].sort();
-    if (!used.has(file) && !p.dev(file))
+    if (!used.has(file) && !p.toolEntry(file))
       d.add({
         file,
         rule: "orphan",
-        message:
-          "No production consumer. Check for an entry point or remove unused code.",
+        message: p.dev(file)
+          ? "No file uses this test or development file. Check for an entry point or remove unused code."
+          : "No production consumer. Check for an entry point or remove unused code.",
       });
     let proposal = propose(file, consumers);
     // Tests can share a module with production, but they cannot pull it out of

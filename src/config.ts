@@ -10,6 +10,7 @@ export const rules = [
   "layer",
   "public-api",
   "dependency",
+  "development-import",
   "broad-export",
   "directory-visibility",
   "placement",
@@ -29,6 +30,7 @@ const choice = z.enum(["off", "error"]);
 const settings = {
   rules: z.partialRecord(z.enum(rules), choice).optional(),
   entrypoints: list.optional(),
+  toolEntrypoints: list.optional(),
   generated: list.optional(),
   tests: list.optional(),
   development: list.optional(),
@@ -218,9 +220,12 @@ export const defaultTests = [
   "**/{test,tests,__tests__,e2e}/**",
 ];
 export const defaultDevelopment = ["**/scripts/**", "**/*.config.*"];
+/** A tool starts these files by their names, so no module imports them. */
+export const defaultToolEntrypoints = ["**/*.{test,spec}.*", "**/*.config.*"];
 export function settingsFor(file: string, cfg: Config) {
   const settings = {
     ...cfg,
+    toolEntrypoints: cfg.toolEntrypoints ?? defaultToolEntrypoints,
     tests: cfg.tests ?? defaultTests,
     development: cfg.development ?? defaultDevelopment,
     rules: { ...cfg.rules },
@@ -237,6 +242,7 @@ export function settingsFor(file: string, cfg: Config) {
       Object.assign(settings.routes, o.routes);
       for (const field of [
         "entrypoints",
+        "toolEntrypoints",
         "generated",
         "tests",
         "development",
