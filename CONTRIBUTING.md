@@ -37,8 +37,9 @@ This section is for maintainers.
 
    ```sh
    git switch main && git pull
-   git tag "v$(node -p 'require("./package.json").version')"
-   git push origin --tags
+   version="v$(node -p 'require("./package.json").version')"
+   git tag -a "$version" -m "$version"
+   git push origin "$version"
    ```
 
 The [release workflow](.github/workflows/release.yml) runs CI, publishes to npm and creates the GitHub release. npm trusts this workflow through OpenID Connect, so the repository has no npm token.
