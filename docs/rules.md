@@ -22,6 +22,12 @@ This rule reports the unrestricted `./*` key.
 
 This rule requires a declaration of each imported workspace. Production can use dependencies, peer dependencies or optional dependencies. Tests and development files can also use development dependencies.
 
+## `development-import`
+
+This rule reports a production file that imports a test or development file. The finding gives the two files and the line. An import from a test or development file is not a finding. A dynamic import is a finding, because production loads the file at run time. A type-only import is a finding, because it makes a production type depend on test code. The rule does not check `new URL` paths.
+
+Move the code that production needs to a production module. For an intended seam, such as a demo mode that runs a fake store, use an exception with a reason. The exception hides one edge, and `unused-exception` reports it when the import goes.
+
 ## `directory-visibility`
 
 This rule permits files in the same directory and any descendant. For example, `orders/index.ts` can compose `orders/pay/card.ts`. That card can use `orders/shared/money.ts` and `orders/pay/fields.ts`. It cannot use `orders/refunds/form.ts`, `orders/index.ts` or `orders/refunds/shared/tax.ts`. A shared branch serves its parent's subtree. The same rules apply inside that branch. Set `ancestorImports` to `allow` to permit ordinary ancestor files.
@@ -36,7 +42,11 @@ This rule narrows a shared scope when one branch uses the file. A shared directo
 
 ## `orphan`
 
-This rule reports a production file with no direct production consumer. This is a review signal for entry points and unused files. A disconnected cycle can have consumers. Pin framework entry points in `entrypoints`. Exact manifest exports, main files, binaries and declaration files have fixed locations.
+This rule reports a production file with no direct production consumer. It also reports a test or development file, such as a helper, that no file uses. This is a review signal for entry points and unused files. A disconnected cycle can have consumers. A file that only an unused file imports has a consumer, so Colint reports it after you remove the unused file.
+
+A static `new URL(path, import.meta.url)` or `import.meta.glob` pattern that names a file is a use of the file. Colint does not read a path that code builds in a different way, such as with `path.join`. Pin framework entry points, and files that start from such a path, in `entrypoints`.
+
+Exact manifest exports, main files, binaries, declaration files and the files that a manifest script names have fixed locations. A tool finds test and configuration files by their names, so the files that match `toolEntrypoints` are not findings.
 
 ## `cycle` and `workspace-cycle`
 

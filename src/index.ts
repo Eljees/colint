@@ -4,7 +4,7 @@ import { loadPolicy, type Config } from "./config.ts";
 import { Project, packageName, type Edge } from "./project.ts";
 import { parse, type Parsed, type Reference } from "./source.ts";
 import { cyclic } from "./cycles.ts";
-import { analyze, type Finding } from "./analysis.ts";
+import { analyze, type Finding, type Use } from "./analysis.ts";
 import { rewrite, type Move, type Risk } from "./apply.ts";
 import { subjects } from "./subjects.ts";
 import { locate } from "./paths.ts";
@@ -94,9 +94,22 @@ export class Session {
       this.p.files,
       [...this.sources.values()].flat(),
       this.issues,
+      this.uses(),
     );
   }
-  private report(files: string[], edges: Edge[], issues: Issue[]): Report {
+  private uses(): Use[] {
+    return [...this.references].flatMap(([from, list]) =>
+      list.flatMap((r) =>
+        this.p.referenced(from, r).map((to) => ({ from, to })),
+      ),
+    );
+  }
+  private report(
+    files: string[],
+    edges: Edge[],
+    issues: Issue[],
+    uses: Use[],
+  ): Report {
     const imports = new Map<string, Set<string>>();
     let local = 0,
       external = 0;
@@ -129,12 +142,13 @@ export class Session {
       unresolved: edges.length - local - external,
       workspaces: this.p.workspaces.size,
       concentration,
-      findings: analyze(this.p, files, edges, issues),
+      findings: analyze(this.p, files, edges, issues, uses),
     };
   }
   plan() {
     const p = this.p,
-      edges = [...this.sources.values()].flat();
+      edges = [...this.sources.values()].flat(),
+      uses = this.uses();
     const before = this.check();
     let after = before,
       positions = new Map(p.files.map((f) => [f, f])),
@@ -328,6 +342,10 @@ export class Session {
         [...positions.values()].sort(),
         mapped,
         this.issues.map((x) => ({ ...x, file: positions.get(x.file)! })),
+        uses.map((u) => ({
+          from: positions.get(u.from)!,
+          to: positions.get(u.to) ?? u.to,
+        })),
       );
     }
     if (!stable)

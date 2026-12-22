@@ -36,9 +36,13 @@ Paths use forward slashes and root-relative picomatch patterns. Each package man
 
 ## Tests, development files and generated files
 
-The default test patterns include the `.test` and `.spec` suffixes and the `test`, `tests`, `__tests__` and `e2e` directories. Tests and development files do not control production placement. When production uses a development file, a place is correct if it is correct for all its consumers or for its production consumers alone. If neither is true, only the production consumers control its placement. Test helpers can use test consumers. The default development paths include scripts directories and configuration files. The `tests` and `development` lists replace their defaults. Use `generated` to skip analysis of generated sources. A generator chooses the location of a generated file, so an import into it needs no directory visibility. Use `ignore` to remove paths from discovery.
+The default test patterns include the `.test` and `.spec` suffixes and the `test`, `tests`, `__tests__` and `e2e` directories. Tests and development files do not control production placement. When production uses a development file, a place is correct if it is correct for all its consumers or for its production consumers alone. If neither is true, only the production consumers control its placement. Test helpers can use test consumers. The default development paths include scripts directories and configuration files. The `tests` and `development` lists replace their defaults.
 
-Overrides apply in order. Lists of entry points, generated paths, tests and development files accumulate. Rule and alias keys merge.
+The default `toolEntrypoints` patterns include test and spec suffixes and configuration files, and a list replaces this default. If your test runner starts each file of a directory such as `__tests__`, add the directory to `toolEntrypoints`. An `entrypoints` match fixes the location of a file, but a `toolEntrypoints` match does not, so a test can move with its subject.
+
+Use `generated` to skip analysis of generated sources. A generator chooses the location of a generated file, so an import into it needs no directory visibility. Use `ignore` to remove paths from discovery.
+
+Overrides apply in order. Lists of entry points, tool entry points, generated paths, tests and development files accumulate. Rule and alias keys merge.
 
 ## File-based routes
 

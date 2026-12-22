@@ -11,6 +11,7 @@
           "layer",
           "public-api",
           "dependency",
+          "development-import",
           "broad-export",
           "directory-visibility",
           "placement",
@@ -34,6 +35,13 @@
       }
     },
     "entrypoints": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "toolEntrypoints": {
       "type": "array",
       "items": {
         "type": "string",
@@ -218,6 +226,7 @@
                 "layer",
                 "public-api",
                 "dependency",
+                "development-import",
                 "broad-export",
                 "directory-visibility",
                 "placement",
@@ -241,6 +250,13 @@
             }
           },
           "entrypoints": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "toolEntrypoints": {
             "type": "array",
             "items": {
               "type": "string",
@@ -341,6 +357,7 @@
               "layer",
               "public-api",
               "dependency",
+              "development-import",
               "broad-export",
               "directory-visibility",
               "placement",

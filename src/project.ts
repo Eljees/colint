@@ -6,14 +6,21 @@ import {
   statSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  join,
+  normalize,
+  relative,
+  resolve,
+} from "node:path";
 import { isBuiltin } from "node:module";
 import { ResolverFactory } from "oxc-resolver";
 import { exports as exported } from "resolve.exports";
 import { matches, settingsFor, validate, type Config } from "./config.ts";
 import { inside } from "./visibility.ts";
 import { real } from "./paths.ts";
-import type { Request } from "./source.ts";
+import type { Reference, Request } from "./source.ts";
 import { routeTree, ignored, segments, type RouteTree } from "./routes.ts";
 /** The prefixed folder that the consumer routes use in a directory, and whether
  * the file is the only module of its proposed folder. */
@@ -97,6 +104,7 @@ type Manifest = {
   imports?: unknown;
   main?: string;
   bin?: string | Record<string, string>;
+  scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -135,6 +143,11 @@ function targets(value: unknown): string[] {
   return value && typeof value === "object"
     ? Object.values(value).flatMap(targets)
     : [];
+}
+function commandPaths(scripts: Manifest["scripts"]) {
+  return Object.values(scripts ?? {}).flatMap(
+    (command) => command.match(/[^\s"'`=;&|()<>]+/g) ?? [],
+  );
 }
 export function wildcard(key: string, spec: string) {
   const star = key.indexOf("*");
@@ -196,6 +209,10 @@ export class Project {
       ]) {
         if (!target.includes("*")) this.entries.add(join(dir, target));
       }
+      for (const path of commandPaths(pkg.scripts)) {
+        const file = join(dir, path);
+        if (isSource(file) && this.paths.has(file)) this.entries.add(file);
+      }
       if (
         pkg.exports &&
         typeof pkg.exports === "object" &&
@@ -226,6 +243,10 @@ export class Project {
   }
   dev(file: string) {
     return this.test(file) || matches(file, this.settings(file).development);
+  }
+  /** A tool starts the file by its name. Unlike an entry point, the file can move. */
+  toolEntry(file: string) {
+    return matches(file, this.settings(file).toolEntrypoints);
   }
   tree(path: string) {
     if (!this.trees.has(path))
@@ -391,6 +412,19 @@ export class Project {
   // can choose between a tracked .js file and its .ts sibling.
   private exact(path: string) {
     return this.paths.has(path) && !/\.[mc]?jsx?$/.test(path);
+  }
+  /** The other files that `new URL(path, import.meta.url)` and `import.meta.glob` name. */
+  referenced(from: string, r: Reference): string[] {
+    if (r.kind === "mock" || !r.spec?.startsWith(".")) return [];
+    const dir = dirname(from);
+    if (r.kind === "url") {
+      const path = join(dir, r.spec.replace(/[?#].*$/, ""));
+      return path !== from && this.paths.has(path) ? [path] : [];
+    }
+    const pattern = normalize(r.spec);
+    return this.files.filter(
+      (f) => f !== from && matches(relative(dir, f), [pattern]),
+    );
   }
   edge(from: string, request: Request): Edge {
     const e: Edge = { ...request, from };
