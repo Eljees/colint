@@ -19,6 +19,7 @@ import { ResolverFactory } from "oxc-resolver";
 import { exports as exported } from "resolve.exports";
 import { matches, settingsFor, validate, type Config } from "./config.ts";
 import { inside } from "./visibility.ts";
+import { real } from "./paths.ts";
 import type { Reference, Request } from "./source.ts";
 import { routeTree, ignored, segments, type RouteTree } from "./routes.ts";
 /** The prefixed folder that the consumer routes use in a directory, and whether
@@ -176,7 +177,8 @@ export class Project {
   /** Absolute paths of the TypeScript configurations that the resolver read. */
   configs = new Set<string>();
   constructor(root: string, config: Config, editor = false) {
-    this.root = resolve(root);
+    // The resolver returns real paths, and they must share a prefix with the root.
+    this.root = real(root);
     this.cfg = validate(config);
     const paths = inventory(this.root, this.cfg.ignore ?? []);
     this.paths = new Set(paths);

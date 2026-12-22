@@ -1,14 +1,34 @@
 {
-  "name": "@local/colint",
+  "name": "@dannyfranca/colint",
   "version": "0.1.0",
-  "private": true,
   "description": "Check module boundaries and file ownership in JavaScript and TypeScript projects.",
+  "keywords": [
+    "architecture",
+    "boundaries",
+    "circular-dependencies",
+    "colocation",
+    "import",
+    "lint",
+    "module-boundaries",
+    "monorepo",
+    "oxlint",
+    "oxlint-plugin",
+    "typescript"
+  ],
+  "homepage": "https://github.com/dannyfranca/colint#readme",
+  "bugs": "https://github.com/dannyfranca/colint/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dannyfranca/colint.git"
+  },
+  "license": "MIT",
+  "author": "Danny Franca <me@dannyfranca.com>",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "bin": {
-    "colint": "./dist/cli.js"
+    "colint": "dist/cli.js"
   },
   "exports": {
     ".": "./dist/index.js",
@@ -20,11 +40,17 @@
     "schema.json",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "test": "npm run build && tsc -p tsconfig.test.json && node --test src/*.test.ts",
     "build": "tsc && chmod +x dist/cli.js && node dist/schema.js",
     "bench": "node src/benchmark.ts",
-    "format": "prettier --write src"
+    "format": "prettier --write .",
+    "check:package": "publint --strict",
+    "prepack": "npm run build",
+    "format:check": "prettier --check ."
   },
   "dependencies": {
     "chokidar": "6.0.1",
@@ -40,6 +66,7 @@
     "@types/picomatch": "4.0.3",
     "oxlint": "1.93.0",
     "prettier": "3.10.3",
+    "publint": "0.3.25",
     "typescript": "5.9.3"
   }
 }

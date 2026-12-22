@@ -1,10 +1,17 @@
 import { test } from "node:test";
 import { createRequire } from "node:module";
 import { execFileSync, spawnSync } from "node:child_process";
-import { writeFileSync, readFileSync } from "node:fs";
+import {
+  writeFileSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+} from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { project } from "./fixture.ts";
+import { loadPolicy } from "./config.ts";
+import { Session } from "./index.ts";
 const cli = resolve("src/cli.ts");
 const require = createRequire(import.meta.url);
 function run(cwd: string, ...args: string[]) {
@@ -158,7 +165,6 @@ test("filters accept equivalent paths and each run writes one generation", (t) =
   assert.match(watch.err, /outside the project/);
 });
 test("a TypeScript policy reloads with the files that it imports", async (t) => {
-  const { loadPolicy } = await import("./config.ts");
   const root = project(t, {
     "colint.config.mts":
       'import {rules} from "./policy/rules.ts"\nexport default {rules}',
@@ -167,7 +173,7 @@ test("a TypeScript policy reloads with the files that it imports", async (t) => 
   const policy = root + "/colint.config.mts";
   const first = loadPolicy(root, policy);
   assert.deepEqual(first.config.rules, { orphan: "off" });
-  assert.ok(first.files.includes(resolve(root, "policy/rules.ts")));
+  assert.ok(first.files.includes(realpathSync(root + "/policy/rules.ts")));
   writeFileSync(
     root + "/policy/rules.ts",
     'export const rules = {orphan: "error"}',
@@ -177,7 +183,7 @@ test("a TypeScript policy reloads with the files that it imports", async (t) => 
   assert.throws(() => loadPolicy(root, policy), /Cannot load policy/);
 });
 test("the staged check uses the committed tree, rejects a subfolder root and accepts source symlinks", (t) => {
-  const { mkdirSync, symlinkSync, existsSync } = require("node:fs");
+  const { mkdirSync, existsSync } = require("node:fs");
   const { tmpdir } = require("node:os");
   const root = project(t, {
     "start.ts": 'import "./lib.ts"',
@@ -204,7 +210,6 @@ test("the staged check uses the committed tree, rejects a subfolder root and acc
   assert.equal(link.status, 0, link.err + link.out);
 });
 test("the staged check reads the staged policy through an absolute symlink", (t) => {
-  const { symlinkSync, writeFileSync } = require("node:fs");
   const root = project(t, {
     "start.ts": "",
     "policy.json": '{"entrypoints":["start.ts"]}',
@@ -265,7 +270,6 @@ test(
   },
 );
 test("a source symlink in a Git inventory is not an orphan", (t) => {
-  const { symlinkSync } = require("node:fs");
   const root = project(t, {
     "colint.config.json": '{"entrypoints":["start.ts"]}',
     "start.ts": 'import "./lib.ts"',
@@ -341,7 +345,7 @@ test("the CLI reads the root, policy and report folder from options", (t) => {
     ["b.ts"],
   );
   const saved = JSON.parse(readFileSync(cwd + "/reports/report.json", "utf8"));
-  assert.equal(saved.root, root);
+  assert.equal(saved.root, realpathSync(root));
   const list = run(cwd, "list", ...opts, "--json");
   assert.equal(JSON.parse(list.out).findings[0].id, findings[0].id);
   assert.equal(run(cwd, "explain", findings[0].id, ...opts).status, 0);
@@ -482,4 +486,35 @@ test("the plan of a TanStack route tree moves modules into prefixed folders only
   ]);
   assert.equal(plan.stable, true);
   assert.deepEqual(plan.after.findings, []);
+});
+test("a project that is reached through a symbolic link gives the same result", (t) => {
+  const root = realpathSync(
+    project(t, {
+      "colint.config.mts": 'import "./policy.ts"\nexport default {}',
+      "policy.ts": "",
+      "src/a/private.ts": "export const x=1",
+      "src/b/page.ts": 'import "../a/private.ts"',
+    }),
+  );
+  const link = project(t, {}) + "/link";
+  symlinkSync(root, link);
+  const config = ["--config", link + "/colint.config.mts"];
+  const direct = JSON.parse(run(root, "check", "--json", ...config).out);
+  assert.ok(
+    direct.findings.some((f: any) => f.rule === "directory-visibility"),
+  );
+  const linked = run(root, "check", "--root", link, "--json", ...config);
+  assert.deepEqual(JSON.parse(linked.out), direct, linked.err);
+  const list = (path: string) =>
+    JSON.parse(run(root, "list", "--root", link, "--path", path, "--json").out)
+      .matching;
+  for (const base of [root, link]) {
+    assert.equal(list(base), direct.total);
+    assert.equal(list(base + "/src/b"), list("src/b"));
+  }
+  assert.ok(list("src/b") > 0);
+  const { config: policy, files } = loadPolicy(link, config[1]);
+  const session = new Session(link, policy, undefined, files);
+  assert.throws(() => session.update(["colint.config.mts"]), /new session/);
+  assert.throws(() => session.update(["policy.ts"]), /new session/);
 });

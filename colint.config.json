@@ -1,10 +1,5 @@
 {
   "$schema": "./schema.json",
-  "entrypoints": [
-    "src/{cli,index,plugin,schema,benchmark}.ts"
-  ],
-  "tests": [
-    "src/*.test.ts",
-    "src/fixture.ts"
-  ]
+  "entrypoints": ["src/{cli,index,plugin,schema,benchmark}.ts"],
+  "tests": ["src/*.test.ts", "src/fixture.ts"]
 }

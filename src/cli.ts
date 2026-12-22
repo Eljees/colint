@@ -22,6 +22,7 @@ import {
 import { loadPolicy } from "./config.ts";
 import { skip } from "./project.ts";
 import { inside } from "./visibility.ts";
+import { locate, real } from "./paths.ts";
 import { move, prepare, verify } from "./apply.ts";
 const help = `colint [check|list|explain ID|plan|report|watch] [options]
 --root DIR    Project (default cwd)    --config FILE   TypeScript or JSON policy
@@ -68,8 +69,8 @@ async function main() {
     (o["dry-run"] && !o.apply)
   )
     throw Error(help);
-  const root = resolve(o.root ?? "."),
-    out = resolve(o.out ?? join(root, ".colint"));
+  const root = real(o.root ?? "."),
+    out = real(o.out ?? join(root, ".colint"));
   const report = join(out, "report.json"),
     cacheFile = join(out, "cache.json");
   const limit = Number(o.limit ?? 10),
@@ -106,10 +107,10 @@ async function main() {
     if (value === undefined) return;
     const path = posix
       .normalize(
-        (isAbsolute(value) ? relative(root, value) : value).replaceAll(
-          "\\",
-          "/",
-        ),
+        (isAbsolute(value)
+          ? relative(root, locate(root, value))
+          : value
+        ).replaceAll("\\", "/"),
       )
       .replace(/\/+$/, "");
     return path || ".";

@@ -7,6 +7,7 @@ import { cyclic } from "./cycles.ts";
 import { analyze, type Finding, type Use } from "./analysis.ts";
 import { rewrite, type Move, type Risk } from "./apply.ts";
 import { subjects } from "./subjects.ts";
+import { locate } from "./paths.ts";
 export { defineConfig, type Config } from "./config.ts";
 export type { Finding } from "./analysis.ts";
 export type { Move, Risk } from "./apply.ts";
@@ -46,7 +47,9 @@ export class Session {
     this.p = new Project(root, input);
     this.cache = cache;
     this.policy = new Set(
-      (policyFiles ?? []).map((f) => relative(this.p.root, resolve(f))),
+      (policyFiles ?? []).map((f) =>
+        relative(this.p.root, locate(this.p.root, f)),
+      ),
     );
     for (const file of this.p.files) this.commit(file, this.read(file));
   }
