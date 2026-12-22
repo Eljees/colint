@@ -19,7 +19,9 @@ test("a production import of a test or development file is a finding", (t) => {
 import type { Row } from "./store-fake.ts"
 const seed = await import("../scripts/seed.ts")
 const rows = require("./test/rows.json")
-import "./cart.ts"`,
+import "./cart.ts"
+import.meta.resolve("./store-fake.ts")
+import.meta.resolve("./cart.ts")`,
     "src/cart.ts": "",
     "src/store-fake.ts": "export type Row = string; export const store = 1",
     "src/test/rows.json": "[]",
@@ -30,6 +32,7 @@ import "./cart.ts"`,
     ["src/main.ts", 2, "src/store-fake.ts"],
     ["src/main.ts", 3, "scripts/seed.ts"],
     ["src/main.ts", 4, "src/test/rows.json"],
+    ["src/main.ts", 6, "src/store-fake.ts"],
   ]);
 });
 test("a test or development file can import tests, helpers and production", (t) => {
