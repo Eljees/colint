@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: ["24", "26"]
+        include:
+          # The oldest version that `engines` permits.
+          - os: ubuntu-latest
+            node: "24.0.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm test
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run build
+      - name: Check that schema.json is current
+        run: git diff --exit-code schema.json
+      - name: Check Colint with Colint
+        run: node dist/cli.js check --fresh
+      - run: npm run check:package
+      - name: Install the package in an empty project
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y
+          npm install "$RUNNER_TEMP"/*.tgz
+          npx --no-install colint check
+          node --input-type=module -e '
+            import { check, defineConfig } from "@dannyfranca/colint";
+            import plugin from "@dannyfranca/colint/oxlint";
+            import schema from "@dannyfranca/colint/schema" with { type: "json" };
+            if (!check || !defineConfig || !plugin.rules.boundaries || !schema.properties) process.exit(1);
+          '
+
+  # Branch protection requires this one check, so the matrix can change freely.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1

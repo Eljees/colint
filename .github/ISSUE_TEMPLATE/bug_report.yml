@@ -1,0 +1,26 @@
+name: Bug report
+description: Colint gives a wrong finding, a wrong move or an error
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What did Colint do, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of files, the policy and the command. Remove private paths from the output.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Colint, Node.js and the operating system
+      placeholder: colint 0.1.0, Node.js 24.14.1, Ubuntu 26.04
+    validations:
+      required: true

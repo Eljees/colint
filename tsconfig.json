@@ -8,17 +8,9 @@
     "outDir": "dist",
     "rewriteRelativeImportExtensions": true,
     "skipLibCheck": true,
-    "types": [
-      "node"
-    ],
+    "types": ["node"],
     "noEmitOnError": true
   },
-  "include": [
-    "src"
-  ],
-  "exclude": [
-    "src/*.test.ts",
-    "src/fixture.ts",
-    "src/benchmark.ts"
-  ]
+  "include": ["src"],
+  "exclude": ["src/*.test.ts", "src/fixture.ts", "src/benchmark.ts"]
 }
