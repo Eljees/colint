@@ -150,6 +150,23 @@ test("production consumers place a development module that tests also use", (t) 
     [],
   );
 });
+test("a development module can stay where production and tests share it", (t) => {
+  const root = project(t, {
+    "src/store-fake.ts": "",
+    "src/memory/store.ts": 'import "../store-fake.ts"',
+    "src/card/card.test.ts": 'import "../store-fake.ts"',
+    "src/coin/coin.test.ts": 'import "../store-fake.ts"',
+  });
+  assert.deepEqual(
+    check(root, {
+      tests: ["**/*.test.ts", "**/*-fake.ts"],
+      colocation: { ancestorImports: "allow" },
+    })
+      .findings.filter((f) => f.rule === "placement")
+      .map((f) => [f.file, f.destination]),
+    [],
+  );
+});
 test("tests place a development module that production does not use", (t) => {
   const root = project(t, {
     "src/mock/server.ts": "",
