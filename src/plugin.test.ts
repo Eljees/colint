@@ -184,3 +184,32 @@ test("Oxlint reports a root that it cannot read", (t) => {
   }
   assert.match(r.rows[0]?.message, /\[policy\] Root .* is not a directory/);
 });
+test("the CLI and Oxlint report the same production imports of test files", (t) => {
+  const root = project(t, {
+    "colint.config.json":
+      '{"entrypoints":["src/main.ts"],"tests":["**/*.test.ts","**/*-fake.ts"],"exceptions":[{"rule":"development-import","from":"src/main.ts","to":"src/clock-fake.ts","reason":"The demo mode stops the clock."}]}',
+    "src/main.ts": `import "./clock-fake.ts"
+import type { Store } from "./store-fake.ts"
+export { store } from "./store-fake.ts"
+import("./store-fake.ts")
+require("./store-fake.ts")`,
+    "src/main.test.ts": 'import "./store-fake.ts"',
+    "src/clock-fake.ts": "",
+    "src/store-fake.ts": "export type Store = 1; export const store = 1",
+    ".oxlintrc.json": rc,
+  });
+  const lines = oxlint(root).rows.map((d: any) => [
+    d.message.split("]")[0].slice(1),
+    d.filename,
+    d.labels[0].span.line,
+  ]);
+  const found = check(root).findings.map((f) => [f.rule, f.file, f.line]);
+  assert.deepEqual(
+    found,
+    [2, 3, 4, 5].map((n) => ["development-import", "src/main.ts", n]),
+  );
+  assert.deepEqual(
+    lines.sort((a: any, b: any) => a[2] - b[2]),
+    found,
+  );
+});
