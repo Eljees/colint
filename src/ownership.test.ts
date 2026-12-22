@@ -118,6 +118,50 @@ test("development files are not production consumers", (t) => {
     ["src/helper.ts"],
   );
 });
+test("production consumers place a development module that tests also use", (t) => {
+  const files = {
+    "src/mock/engine.ts": "",
+    "src/mock/engine.test.ts": 'import "./engine.ts"',
+    "src/shared/load.ts": 'import "../mock/engine.ts"',
+    "src/pages/list.ts": 'import "../shared/load.ts"',
+    "src/admin/users.ts": 'import "../shared/load.ts"',
+    "e2e/upload.spec.ts": 'import "../src/mock/engine.ts"',
+  };
+  const cfg = {
+    entrypoints: ["src/{pages,admin}/*.ts"],
+    development: ["src/**/mock/**"],
+  };
+  const placement = (tree: Record<string, string>) =>
+    check(project(t, tree), cfg)
+      .findings.filter((f) => f.rule === "placement")
+      .map((f) => [f.file, f.destination, f.consumers]);
+  assert.deepEqual(placement(files), [
+    ["src/mock/engine.ts", "src/shared/engine.ts", ["src/shared/load.ts"]],
+  ]);
+  assert.deepEqual(
+    placement({
+      "src/shared/mock/engine.ts": "",
+      "src/shared/load.ts": 'import "./mock/engine.ts"',
+      "src/pages/list.ts":
+        'import "../shared/load.ts";import "../shared/mock/engine.ts"',
+      "src/admin/users.ts": 'import "../shared/load.ts"',
+      "e2e/upload.spec.ts": 'import "../src/shared/mock/engine.ts"',
+    }),
+    [],
+  );
+});
+test("tests place a development module that production does not use", (t) => {
+  const root = project(t, {
+    "src/mock/server.ts": "",
+    "src/orders/list.test.ts": 'import "../mock/server.ts"',
+  });
+  assert.deepEqual(
+    check(root, { development: ["src/mock/**"] })
+      .findings.filter((f) => f.rule === "placement")
+      .map((f) => [f.file, f.destination]),
+    [["src/mock/server.ts", "src/orders/server.ts"]],
+  );
+});
 test("placement uses the colocation policy of the consumers", (t) => {
   const root = project(t, {
     "src/a/page.ts": 'import "../common/util.ts"',

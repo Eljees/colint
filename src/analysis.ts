@@ -228,6 +228,12 @@ export function analyze(
     if (!list) inbound.set(e.to, (list = new Set()));
     list.add(e.from);
   }
+  // Production cannot reach a module that sits where only its tests want it.
+  for (const list of inbound.values()) {
+    const development = [...list].filter((c) => p.dev(c));
+    if (development.length < list.size)
+      for (const c of development) list.delete(c);
+  }
   // The planner moves one level of consumers per round, so a module whose
   // consumers all move into one folder follows them in a later round and the
   // folder does not stay with one module.
