@@ -228,12 +228,6 @@ export function analyze(
     if (!list) inbound.set(e.to, (list = new Set()));
     list.add(e.from);
   }
-  // Production cannot reach a module that sits where only its tests want it.
-  for (const list of inbound.values()) {
-    const development = [...list].filter((c) => p.dev(c));
-    if (development.length < list.size)
-      for (const c of development) list.delete(c);
-  }
   // The planner moves one level of consumers per round, so a module whose
   // consumers all move into one folder follows them in a later round and the
   // folder does not stay with one module.
@@ -265,16 +259,7 @@ export function analyze(
   // route folder that the round creates also takes the lone modules.
   const moved = new Map<string, string>(),
     rank = new Map<string, number>();
-  for (const file of files) {
-    if (p.fixed(file)) continue;
-    const consumers = [...(inbound.get(file) ?? [])].sort();
-    if (!used.has(file) && !p.dev(file))
-      d.add({
-        file,
-        rule: "orphan",
-        message:
-          "No production consumer. Check for an entry point or remove unused code.",
-      });
+  const propose = (file: string, consumers: string[]) => {
     const names = [
       ...new Set(
         [...consumers, file].flatMap(
@@ -297,7 +282,27 @@ export function analyze(
         (c, target) => visible(c, target, p.colocation(c)),
       );
     const move = place();
-    if (move) proposals.push({ file, consumers, names, naming, move, place });
+    return move && { file, consumers, names, naming, move, place };
+  };
+  for (const file of files) {
+    if (p.fixed(file)) continue;
+    const consumers = [...(inbound.get(file) ?? [])].sort();
+    if (!used.has(file) && !p.dev(file))
+      d.add({
+        file,
+        rule: "orphan",
+        message:
+          "No production consumer. Check for an entry point or remove unused code.",
+      });
+    let proposal = propose(file, consumers);
+    // Tests can share a module with production, but they cannot pull it out of
+    // the place that production gives it.
+    const production = consumers.filter((c) => !p.dev(c));
+    if (proposal && production.length && production.length < consumers.length) {
+      inbound.set(file, new Set(production));
+      proposal = propose(file, production);
+    }
+    if (proposal) proposals.push(proposal);
   }
   for (const x of proposals) moved.set(x.file, x.move.destination);
   const modules = new Map<string, number>();
